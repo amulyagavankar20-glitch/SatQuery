@@ -717,6 +717,9 @@ def bit_cd(state: GraphState) -> dict[str, Any]:
     results: list[ToolResult] = result_updates.get("specialist_results", [])
     if results:
         result_updates["change_result"] = results[-1]
+        if results[-1].status != "success":
+            result_updates["status"] = "failed"
+            result_updates["failure_reason"] = results[-1].explanation
     _record_event(state, "CHANGE_DETECTED", "bit_cd", tool_id="bit_cd")
     return result_updates
 
@@ -880,7 +883,7 @@ def report_generator(state: GraphState) -> dict[str, Any]:
     if not is_refused and not is_failed:
         successful_results = [result for result in results if result.status == "success" and result.result is not None]
         if not successful_results:
-            reason = "No selected specialist produced usable evidence for this request."
+            reason = state.get("failure_reason") or "No selected specialist produced usable evidence for this request."
             updates["status"] = "failed"
             updates["refusal_reason"] = reason
             updates["failure_reason"] = reason
@@ -924,6 +927,9 @@ def report_generator(state: GraphState) -> dict[str, Any]:
     elif is_refused:
         final_answer = state.get("refusal_reason") or "Request refused due to modality or input mismatch."
         reasoning_provenance = "modality_validation_gate"
+    elif is_failed:
+        final_answer = state.get("failure_reason") or "One or more required specialists failed; no result is available."
+        reasoning_provenance = "specialist_failure"
 
     _record_event(
         state,
@@ -1056,6 +1062,8 @@ def after_sar_map(state: GraphState) -> str:
 
 
 def after_bit_cd(state: GraphState) -> str:
+    if state.get("status") == "failed":
+        return "evidence_fusion"
     selected_tools = state.get("selected_tools", [])
     if "vectorize" in selected_tools:
         return "vectorize"
