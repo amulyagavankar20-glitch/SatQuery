@@ -42,6 +42,7 @@ WORKDIR /app
 COPY --from=python-builder /opt/venv /opt/venv
 COPY --chown=satquery:satquery backend ./backend
 COPY --chown=satquery:satquery src ./src
+COPY --chown=satquery:satquery models ./models
 COPY --chown=satquery:satquery migrations ./migrations
 COPY --chown=satquery:satquery alembic.ini ./alembic.ini
 COPY --chown=satquery:satquery backend/entrypoint.sh ./entrypoint.sh

@@ -13,7 +13,6 @@ htmlcov
 logs
 data
 weights
-Models
 BIT_CD
 tests
 docs

@@ -48,7 +48,7 @@ services:
     volumes:
       - satquery_data:/app/data
       - ./weights:/app/weights
-      - ./Models:/app/models:ro
+      - ./models:/app/models:ro
     depends_on:
       postgres:
         condition: service_healthy
