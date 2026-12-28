@@ -550,7 +550,7 @@ def _extract_object_detections(
                         try:
                             tol = 0.00003 if ("4326" in str(src_crs)) else 1.5
                             s = s.simplify(tol, preserve_topology=True)
-                        except Exception:
+                        except Exception as exc:
                             logging.warning(
                                 "[LULC] Object polygon simplification failed: %s",
                                 exc,

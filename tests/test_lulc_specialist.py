@@ -127,3 +127,39 @@ def test_lulc_zero_water_scene_no_fake_mask(tmp_path):
     ans = _synthesize_optical_lulc_answer("Highlight the water body", payload)
     assert "No surface water was detected" in ans or "0%" in ans
 
+
+def test_object_polygon_simplification_failure_is_logged_without_crashing(monkeypatch, caplog):
+    import sys
+    import types
+    from rasterio.transform import from_origin
+    from shapely.geometry import Polygon
+    from backend.agents.tools.lulc import _extract_object_detections
+
+    def fail_simplify(self, *args, **kwargs):
+        raise RuntimeError("simulated geometry simplification failure")
+
+    morphology = types.ModuleType("scipy.ndimage")
+    morphology.binary_opening = lambda data, **kwargs: data
+    morphology.binary_closing = lambda data, **kwargs: data
+    morphology.label = lambda data: (data.astype(np.int32), 1)
+    morphology.find_objects = lambda data: [(slice(0, data.shape[0]), slice(0, data.shape[1]))]
+    scipy = types.ModuleType("scipy")
+    scipy.ndimage = morphology
+    monkeypatch.setitem(sys.modules, "scipy", scipy)
+    monkeypatch.setitem(sys.modules, "scipy.ndimage", morphology)
+    monkeypatch.setattr(Polygon, "simplify", fail_simplify)
+    mask = np.ones((24, 24), dtype=np.uint8)
+    detections, _ = _extract_object_detections(
+        mask,
+        {
+            "is_geotiff": True,
+            "crs": "EPSG:4326",
+            "transform": from_origin(70.0, 200.0, 1.0, 1.0),
+            "filename": "test.tif",
+        },
+        bounds=None,
+    )
+
+    assert detections
+    assert "Object polygon simplification failed" in caplog.text
+
