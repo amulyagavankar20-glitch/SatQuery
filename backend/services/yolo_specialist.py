@@ -34,7 +34,7 @@ from PIL import Image
 
 from backend.schemas import AnalysisObject
 from backend.services.mask_validator import validate_and_build_analysis_object
-from src.logger import logging
+from backend.logger import logging
 
 EO_YOLO_CLASSES: list[str] = [
     "building",
@@ -216,8 +216,8 @@ class EOYOLOSpecialist:
                     from rasterio.warp import transform_bounds
                     try:
                         bounds_wgs84 = list(transform_bounds(crs, "EPSG:4326", src.bounds.left, src.bounds.bottom, src.bounds.right, src.bounds.top))
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logging.warning("[YOLO] Polygon shape construction failed: %s", exc)
                 
                 if bounds_wgs84 is None and "aoi_" in rpath.name.lower():
                     import re
@@ -230,8 +230,8 @@ class EOYOLOSpecialist:
                             bounds_wgs84 = [w_val, s_val, w_val + 0.05, s_val + 0.05]
                             transform = from_bounds(bounds_wgs84[0], bounds_wgs84[1], bounds_wgs84[2], bounds_wgs84[3], width, height)
                             crs = "EPSG:4326"
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            logging.warning("[YOLO] Polygon simplification failed: %s", exc)
                 
                 band_count = src.count
                 if band_count >= 3:
@@ -397,8 +397,8 @@ class EOYOLOSpecialist:
                     s_geom = shape(geom_geojson)
                     if not s_geom.is_empty and s_geom.is_valid and s_geom.area > 0:
                         polygons.append(s_geom)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logging.warning("[YOLO] Polygon shape construction failed: %s", exc)
         
         if not polygons:
             return None
@@ -410,8 +410,8 @@ class EOYOLOSpecialist:
         try:
             tol = 0.00005 if (crs and "4326" in str(crs)) else 2.0
             combined = combined.simplify(tol, preserve_topology=True)
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.warning("[YOLO] Combined polygon simplification failed: %s", exc)
 
         raw_geom = mapping(combined)
 

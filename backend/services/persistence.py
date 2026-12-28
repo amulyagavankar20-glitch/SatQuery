@@ -14,7 +14,7 @@ from backend.database import SessionLocal
 from backend.models import Asset, Job, Output, SpatialFeature, ToolRegistry, ToolRun, Trace
 from backend.utils import bbox_to_geometry, geojson_to_geometry
 from backend.session import SessionContext
-from src.logger import logging
+from backend.logger import logging
 
 _INPUT_MODE_TO_CLASS = {
     "SINGLE_OPTICAL": "SINGLE_OPTICAL",
@@ -79,15 +79,15 @@ def create_job_record(
     except Exception as exc:
         try:
             db.rollback()
-        except Exception:
-            pass
+        except Exception as rollback_exc:
+            logging.warning("Failed to roll back create_job_record transaction: %s", rollback_exc)
         logging.warning("Database unavailable, skipping create_job_record: %s", exc)
         return None
     finally:
         try:
             db.close()
-        except Exception:
-            pass
+        except Exception as close_exc:
+            logging.warning("Failed to close create_job_record DB session: %s", close_exc)
 
 
 def persist_assets(job_id: str | uuid.UUID, assets: list[dict[str, Any]]) -> None:
@@ -129,14 +129,14 @@ def persist_assets(job_id: str | uuid.UUID, assets: list[dict[str, Any]]) -> Non
     except Exception as exc:
         try:
             db.rollback()
-        except Exception:
-            pass
+        except Exception as rollback_exc:
+            logging.warning("Failed to roll back persist_assets transaction: %s", rollback_exc)
         logging.warning("Database unavailable, skipping persist_assets for job %s: %s", job_id, exc)
     finally:
         try:
             db.close()
-        except Exception:
-            pass
+        except Exception as close_exc:
+            logging.warning("Failed to close persist_assets DB session: %s", close_exc)
 
 
 def persist_run(session: SessionContext, result: GraphState) -> None:

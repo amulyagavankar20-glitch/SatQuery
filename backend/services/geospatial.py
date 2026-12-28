@@ -14,7 +14,7 @@ from shapely.geometry import box
 
 from backend.exceptions import InvalidRasterError
 from backend.schemas import SpatialRelationship, TemporalRelationship
-from src.logger import logging
+from backend.logger import logging
 
 
 def _infer_fallback_bounds(filename: str) -> list[float]:
@@ -33,8 +33,8 @@ def _infer_fallback_bounds(filename: str) -> list[float]:
                 min_lon, max_lon = min(w, e), max(w, e)
                 min_lat, max_lat = min(s, n_lat), max(s, n_lat)
                 return [min_lon, min_lat, max_lon, max_lat]
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.warning("[Geospatial] Could not parse 4-value AOI fallback from %s: %s", filename, exc)
 
     # 2. Match aoi_w_s pattern (e.g. aoi_69.335_22.169.png)
     m2 = re.search(r"aoi_(-?\d+(?:\.\d+)?)[_,\s]+(-?\d+(?:\.\d+)?)", n)
@@ -45,8 +45,8 @@ def _infer_fallback_bounds(filename: str) -> list[float]:
             if -180.0 <= w <= 180.0 and -90.0 <= s <= 90.0:
                 delta = 0.05
                 return [w, s, w + delta, s + delta]
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.warning("[Geospatial] Could not parse 2-value AOI fallback from %s: %s", filename, exc)
 
     if "port" in n or "coastal" in n:
         return [69.684, 22.802, 69.796, 22.894]

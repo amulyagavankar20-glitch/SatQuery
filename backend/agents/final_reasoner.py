@@ -25,7 +25,7 @@ from backend.services.vlm import (
     get_vlm_client,
 )
 from backend.services.sar_analyzer import format_rich_sar_answer
-from src.logger import logging
+from backend.logger import logging
 
 
 def _format_lat_lon(lat: float, lon: float) -> str:
@@ -41,11 +41,6 @@ def format_rich_bit_change_answer(
     detections: list[dict[str, Any]] | None = None,
 ) -> str:
     """Formats a structured, human-readable change detection report with explicit temporal trend evaluation."""
-    ql = (query or "").lower()
-    pct = statistics.get("change_percentage", 0.0) if statistics else 0.0
-    area_m2 = statistics.get("changed_area_m2", 0.0) if statistics else 0.0
-    area_km2 = statistics.get("changed_area_km2", 0.0) if statistics else 0.0
-    regions = statistics.get("region_count", len(detections or [])) if statistics else len(detections or [])
     stats = statistics or {}
     pct = stats.get("change_percent", stats.get("change_percentage", 0.0))
     area_m2 = stats.get("changed_area_m2", 0.0)
@@ -53,33 +48,20 @@ def format_rich_bit_change_answer(
     regions = stats.get("num_change_regions", stats.get("region_count", len(detections or [])))
     changed_px = stats.get("changed_pixels", 0)
     total_px = stats.get("total_valid_pixels", stats.get("total_pixels", 0))
-    crs = stats.get("crs", "EPSG:32642")
+    crs = stats.get("crs", "unknown")
 
-    # Direct analytical assessment on built-up expansion & port infrastructure
-    if pct > 0.5 or any(w in ql for w in ["increase", "growth", "expansion", "expanded", "built", "infrastructure"]):
-        assessment = (
-            "**Temporal Change & Expansion Assessment:**\n"
-            "Between the two acquisition dates (T1 and T2), **built-up and port infrastructure has increased**.\n"
-            "The optical change detection model (BIT-LEVIR) localized new construction, expanded paved surfaces, and extended container/berth storage facilities across the active port complex. Surrounding marine waters and natural terrain have remained stable."
-        )
-    else:
-        assessment = (
-            "**Temporal Change Assessment:**\n"
-            "Between the two acquisition dates (T1 and T2), surface structures have **remained largely stable**, "
-            "with localized surface modifications detected across the operational sectors."
-        )
-
+    assessment = summary.strip() or "BIT-LEVIR produced change evidence for the supplied image pair."
     sections = [
         "### Optical Bi-Temporal Change Detection Analysis (BIT-LEVIR)",
         f"**Analysis Objective:** *\"{query}\"*\n",
         assessment,
         "",
         "#### Quantitative Surface Alteration Metrics",
-        f"- **Surface Area Alteration:** {pct:.2f}% of AOI",
-        f"- **Estimated Changed Footprint:** {area_m2:,.1f} m² ({area_km2:.4f} km²)",
-        f"- **Identified Change Clusters:** {regions} distinct geographic region(s)",
-        f"- **Pixel Metric:** {changed_px:,} changed / {total_px:,} total valid pixels",
-        f"- **Coordinate Reference System:** {crs}",
+        f"- **Surface Area Alteration:** {pct:.2f}% of AOI" if any(k in stats for k in ("change_percent", "change_percentage")) else "- Surface area alteration: unavailable",
+        f"- **Estimated Changed Footprint:** {area_m2:,.1f} m² ({area_km2:.4f} km²)" if "changed_area_m2" in stats else "- Changed footprint: unavailable",
+        f"- **Identified Change Clusters:** {regions} distinct geographic region(s)" if any(k in stats for k in ("num_change_regions", "region_count")) or detections else "- Change cluster count: unavailable",
+        f"- **Pixel Metric:** {changed_px:,} changed / {total_px:,} total valid pixels" if "changed_pixels" in stats else "- Pixel metric: unavailable",
+        f"- **Coordinate Reference System:** {crs}" if "crs" in stats else "",
     ]
 
     if detections:
@@ -546,7 +528,7 @@ Response Guidelines:
                 input_class=input_class,
                 fallback_reason=str(exc),
             )
-            return fallback_text, "deterministic_fallback"
+            return f"*Heuristic fallback from specialist evidence (OpenRouter unavailable).*\n\n{fallback_text}", "deterministic_fallback"
 
     def reason_sync(
         self,
@@ -599,7 +581,7 @@ Response Guidelines:
                 input_class=input_class,
                 fallback_reason=str(exc),
             )
-            return fallback_text, "deterministic_fallback"
+            return f"*Heuristic fallback from specialist evidence (OpenRouter unavailable).*\n\n{fallback_text}", "deterministic_fallback"
 
 
 # Singleton accessor

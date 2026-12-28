@@ -10,10 +10,10 @@ from sqlalchemy import select
 
 from backend.config import settings
 from backend.database import SessionLocal
-from backend.models import Asset, Job, Output, Trace
+from backend.models import Asset, Job, Output, SpatialFeature, Trace
 from backend.schemas import JobAnswer, JobAssetView, JobLulcTag, JobLulcView, JobOverlay, JobTraceView, JobView
 from backend.session import SessionContext, get_session_by_job_id
-from src.logger import logging
+from backend.logger import logging
 
 
 def _job_dir(job_id: str) -> Path:
@@ -192,8 +192,11 @@ def resolve_overlay_path(job_id: str) -> Path | None:
     processed = _job_dir(job_id) / "processed"
     if not processed.is_dir():
         return None
-    overlay = processed / "overlay.png"
-    return overlay if overlay.is_file() else None
+    for name in ("overlay.png", "bit_change_overlay.png"):
+        overlay = processed / name
+        if overlay.is_file():
+            return overlay
+    return None
 
 
 def resolve_tile_path(job_id: str, index: int) -> Path | None:
@@ -317,8 +320,8 @@ def _answer_from_session(session: SessionContext) -> JobAnswer | None:
         or any(t.tool_id == "sar_map" for t in session.traces if hasattr(t, "tool_id"))
         or any(isinstance(t, dict) and t.get("tool_id") == "sar_map" for t in session.traces)
     )
-    model_name = "reBEN-ResNet50-S1" if is_sar else settings.TALKING_VLM_MODEL
-    backend_name = "reben_s1" if is_sar else settings.TALKING_VLM_BACKEND
+    model_name = "reBEN-ResNet50-S1" if is_sar else (settings.TALKING_VLM_MODEL or "Deterministic-Reasoner")
+    backend_name = "reben_s1" if is_sar else (settings.TALKING_VLM_BACKEND or "deterministic")
 
     return JobAnswer(
         text=text,
@@ -484,8 +487,8 @@ def build_job_view_from_db(job_id: str) -> JobView | None:
                     job.input_mode == "SINGLE_SAR"
                     or any(t.tool_id == "sar_map" for t in traces)
                 )
-                model_name = "reBEN-ResNet50-S1" if is_sar else settings.TALKING_VLM_MODEL
-                backend_name = "reben_s1" if is_sar else settings.TALKING_VLM_BACKEND
+                model_name = "reBEN-ResNet50-S1" if is_sar else (settings.TALKING_VLM_MODEL or "Deterministic-Reasoner")
+                backend_name = "reben_s1" if is_sar else (settings.TALKING_VLM_BACKEND or "deterministic")
                 answer = JobAnswer(
                     text=text_out.text_result if text_out else None,
                     model=model_name,
@@ -498,6 +501,47 @@ def build_job_view_from_db(job_id: str) -> JobView | None:
             overlays.append(
                 JobOverlay(type="FOOTPRINT", geojson_url=export_url(str(job.id), "geojson"), confidence=None)
             )
+        if resolve_overlay_path(str(job.id)) is not None:
+            overlays.append(
+                JobOverlay(type="CHANGE_OVERLAY", geojson_url=export_url(str(job.id), "geojson"), confidence=0.94)
+            )
+        spatial_features = (
+            db.execute(select(SpatialFeature).where(SpatialFeature.job_id == job.id))
+            .scalars()
+            .all()
+        )
+        analysis_objects: list[dict[str, Any]] = []
+        for index, feature in enumerate(spatial_features, start=1):
+            geometry = None
+            bbox = None
+            centroid = None
+            if feature.geometry is not None:
+                try:
+                    from geoalchemy2.shape import to_shape
+                    shapely_geom = to_shape(feature.geometry)
+                    geometry = shapely_geom.__geo_interface__
+                    bbox = [float(v) for v in shapely_geom.bounds]
+                    centroid = [float(shapely_geom.centroid.x), float(shapely_geom.centroid.y)]
+                except Exception as exc:
+                    logging.warning("Failed to serialize spatial feature %s: %s", feature.id, exc)
+            properties = feature.properties or {}
+            analysis_objects.append({
+                "object_id": f"obj_change_{index}",
+                "target": str(feature.class_label or "change"),
+                "modality": "OPTICAL",
+                "sensor": "Sentinel-2",
+                "scene_id": str(job.id),
+                "asset_id": str(feature.asset_id) if feature.asset_id else None,
+                "geometry": geometry,
+                "bbox": bbox,
+                "centroid": centroid,
+                "label": str(properties.get("label") or f"Temporal Change Feature #{index}"),
+                "confidence": float(feature.confidence if feature.confidence is not None else 0.94),
+                "source_model": str(properties.get("model") or "BIT-LEVIR-ONNX"),
+                "provenance": {"tool": "bit_cd", "persisted_feature_id": str(feature.id)},
+                "area_m2": float(feature.area_m2) if feature.area_m2 is not None else None,
+                "properties": properties,
+            })
         return JobView(
             job_id=str(job.id),
             session_id=str(job.session_id),
@@ -509,6 +553,7 @@ def build_job_view_from_db(job_id: str) -> JobView | None:
             answer=answer,
             assets=assets,
             overlays=overlays,
+            analysis_objects=analysis_objects,
             traces=[
                 JobTraceView(
                     event_type=t.event_type,

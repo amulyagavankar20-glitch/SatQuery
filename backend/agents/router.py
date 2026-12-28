@@ -15,13 +15,14 @@ from typing import Any
 from pydantic import ValidationError
 
 from backend.config import settings
-from backend.schemas import RouteRequest, RouteResponse, RouterTask, RouterTool
+from backend.schemas import InputClass, RouteRequest, RouteResponse, RouterTask, RouterTool
+from backend.agents.tool_selector import ToolSelector, ToolSelectorError
 from backend.services.vlm import (
     VLMClient,
     VLMError,
     get_vlm_client,
 )
-from src.logger import logging
+from backend.logger import logging
 
 
 class RouterError(Exception):
@@ -94,6 +95,10 @@ Input Class / Normalized Metadata: {json.dumps(request.manifest, default=str)}""
                 raise RouterError(
                     f"Intent contradiction: task '{task.value}' cannot require requires_optical_sar_analysis=True"
                 )
+            if route_resp.requires_grounding:
+                raise RouterError(
+                    f"Intent contradiction: task '{task.value}' cannot require grounding"
+                )
 
         if task == RouterTask.GROUNDING:
             if not route_resp.requires_grounding:
@@ -104,6 +109,8 @@ Input Class / Normalized Metadata: {json.dumps(request.manifest, default=str)}""
                 raise RouterError(
                     f"Intent contradiction: task '{task.value}' cannot require requires_change_analysis=True"
                 )
+            if route_resp.requires_optical_sar_analysis:
+                raise RouterError("Intent contradiction: grounding cannot require optical/SAR fusion")
 
         if task == RouterTask.OPTICAL_SAR_ANALYSIS:
             if not route_resp.requires_optical_sar_analysis:
@@ -114,8 +121,14 @@ Input Class / Normalized Metadata: {json.dumps(request.manifest, default=str)}""
                 raise RouterError(
                     f"Intent contradiction: task '{task.value}' cannot require requires_change_analysis=True"
                 )
+            if route_resp.requires_grounding:
+                raise RouterError("Intent contradiction: optical/SAR analysis cannot require grounding")
 
         if task in (RouterTask.SINGLE_VQA, RouterTask.CAPTIONING):
+            if route_resp.requires_grounding:
+                raise RouterError(
+                    f"Intent contradiction: task '{task.value}' cannot have requires_grounding=True"
+                )
             if route_resp.requires_change_analysis:
                 raise RouterError(
                     f"Intent contradiction: task '{task.value}' cannot have requires_change_analysis=True"
@@ -125,6 +138,29 @@ Input Class / Normalized Metadata: {json.dumps(request.manifest, default=str)}""
                     f"Intent contradiction: task '{task.value}' cannot have requires_optical_sar_analysis=True"
                 )
 
+        # Route tool IDs are an auditable projection of the frozen capability
+        # matrix. Never pass model-proposed tools through to graph execution.
+        return route_resp
+
+    def constrain_to_capabilities(self, request: RouteRequest, route_resp: RouteResponse) -> RouteResponse:
+        raw_class = str((request.manifest or {}).get("input_class", "")).upper()
+        aliases = {"OPTICAL_SAR_PAIR": "OPTICAL_SAR", "BI_TEMPORAL_OPTICAL": "BI_TEMPORAL"}
+        raw_class = aliases.get(raw_class, raw_class)
+        if raw_class in (InputClass.BI_TEMPORAL.value, InputClass.OPTICAL_SAR.value) and route_resp.task in (
+            RouterTask.SINGLE_VQA, RouterTask.CAPTIONING, RouterTask.GROUNDING
+        ):
+            assets = (request.manifest or {}).get("assets") or []
+            active_slot = (request.manifest or {}).get("active_slot")
+            chosen = assets[1] if active_slot == "T2" and len(assets) > 1 else (assets[0] if assets else None)
+            if isinstance(chosen, dict):
+                modality = str(chosen.get("modality", "OPTICAL")).upper()
+                raw_class = InputClass.SINGLE_SAR.value if modality == "SAR" else InputClass.SINGLE_OPTICAL.value
+        try:
+            input_class = InputClass(raw_class)
+            sequence = ToolSelector().validate_selection(route_resp.task, input_class)
+        except (ValueError, ToolSelectorError) as exc:
+            raise RouterError(f"Unsupported route for input class '{raw_class or 'UNKNOWN'}': {exc}") from exc
+        route_resp.tools = [RouterTool(tool) for tool in sequence]
         return route_resp
 
     def _extract_json_block(self, text: str) -> str:
@@ -170,7 +206,7 @@ Input Class / Normalized Metadata: {json.dumps(request.manifest, default=str)}""
                 response_format={"type": "json_object"},
                 temperature=0.0,
             )
-            parsed = self._parse_raw_response(raw_response)
+            parsed = self.constrain_to_capabilities(request, self._parse_raw_response(raw_response))
             parsed.reasoning = f"VLM OpenRouter intent classifier ({self.client.model})"
             return parsed
         except (VLMError, ValidationError, json.JSONDecodeError, Exception) as exc:
@@ -196,7 +232,7 @@ Input Class / Normalized Metadata: {json.dumps(request.manifest, default=str)}""
                 response_format={"type": "json_object"},
                 temperature=0.0,
             )
-            parsed = self._parse_raw_response(raw_response)
+            parsed = self.constrain_to_capabilities(request, self._parse_raw_response(raw_response))
             parsed.reasoning = f"VLM OpenRouter intent classifier ({self.client.model})"
             return parsed
         except (VLMError, ValidationError, json.JSONDecodeError, Exception) as exc:
@@ -225,14 +261,18 @@ Input Class / Normalized Metadata: {json.dumps(request.manifest, default=str)}""
         )
         reason = f"Deterministic fallback rule classifier (VLM unavailable: {error_reason})" if error_reason else "Deterministic rule classifier fallback"
 
+        response: RouteResponse
+        change_keywords = [
+            "change", "changes", "difference", "differences", "between two dates",
+            "what changed", "explain the changes", "explain me the changes",
+            "increased", "decreased", "temporal"
+        ]
         # 1. Cross-Modal Fusion & Optical + SAR Comparison Queries
-        if input_class in ("OPTICAL_SAR", "SAR_OPTICAL") or any(
-            w in q for w in [
-                "fuse", "fusion", "optical and sar", "sar and optical",
-                "radar backscatter", "optical surface", "optical and radar", "radar and optical"
-            ]
-        ):
-            return RouteResponse(
+        if any(w in q for w in [
+            "fuse", "fusion", "optical and sar", "sar and optical",
+            "radar backscatter", "optical surface", "optical and radar", "radar and optical"
+        ]):
+            response = RouteResponse(
                 task=RouterTask.OPTICAL_SAR_ANALYSIS,
                 requires_optical_sar_analysis=True,
                 tools=[RouterTool.GEOSPATIAL_VALIDATOR, RouterTool.FUSION_S1S2],
@@ -240,14 +280,9 @@ Input Class / Normalized Metadata: {json.dumps(request.manifest, default=str)}""
             )
 
         # 2. Temporal Change Detection / Difference Queries
-        change_keywords = [
-            "change", "changes", "difference", "differences", "between two dates",
-            "what changed", "explain the changes", "explain me the changes",
-            "increased", "decreased", "temporal"
-        ]
-        if any(w in q for w in change_keywords) or (input_class == "BI_TEMPORAL" and any(w in q for w in ["compare", "comparison"])):
+        elif any(w in q for w in change_keywords) or (input_class == "BI_TEMPORAL" and any(w in q for w in ["compare", "comparison"])):
             task = RouterTask.CHANGE_VQA if ("?" in q or any(w in q for w in ["what", "how", "has", "did"])) else RouterTask.CHANGE_DETECTION
-            return RouteResponse(
+            response = RouteResponse(
                 task=task,
                 requires_change_analysis=True,
                 tools=[RouterTool.GEOSPATIAL_VALIDATOR, RouterTool.BIT_CD],
@@ -255,9 +290,9 @@ Input Class / Normalized Metadata: {json.dumps(request.manifest, default=str)}""
             )
 
         # 3. Object Grounding / Spatial Highlighting Queries
-        if any(w in q for w in ["ground", "locate", "segment", "highlight", "bounding", "box"]):
+        elif any(w in q for w in ["ground", "locate", "segment", "highlight", "bounding", "box"]):
             primary_tool = RouterTool.SAR_MAP if is_sar else RouterTool.LULC_MAP
-            return RouteResponse(
+            response = RouteResponse(
                 task=RouterTask.GROUNDING,
                 requires_grounding=True,
                 tools=[RouterTool.GEOSPATIAL_VALIDATOR, primary_tool],
@@ -265,21 +300,30 @@ Input Class / Normalized Metadata: {json.dumps(request.manifest, default=str)}""
             )
 
         # 4. Captioning / Scene Overview Queries
-        if any(w in q for w in ["describe", "caption", "overview"]):
+        elif any(w in q for w in ["describe", "caption", "overview"]):
             primary_tool = RouterTool.SAR_MAP if is_sar else RouterTool.LULC_MAP
-            return RouteResponse(
+            response = RouteResponse(
                 task=RouterTask.CAPTIONING,
                 tools=[RouterTool.GEOSPATIAL_VALIDATOR, primary_tool],
                 reasoning=reason,
             )
 
         # 5. Default single-image visual question answering
-        primary_tool = RouterTool.SAR_MAP if is_sar else RouterTool.LULC_MAP
-        return RouteResponse(
-            task=RouterTask.SINGLE_VQA,
-            tools=[RouterTool.GEOSPATIAL_VALIDATOR, primary_tool],
-            reasoning=reason,
-        )
+        else:
+            primary_tool = RouterTool.SAR_MAP if is_sar else RouterTool.LULC_MAP
+            response = RouteResponse(
+                task=RouterTask.SINGLE_VQA,
+                tools=[RouterTool.GEOSPATIAL_VALIDATOR, primary_tool],
+                reasoning=reason,
+            )
+        try:
+            return self.constrain_to_capabilities(request, response)
+        except RouterError:
+            # A keyword can mention an unavailable modality. Keep intent
+            # classification deterministic, but do not claim executable tools.
+            response.tools = []
+            response.reasoning += "; route requires graph compatibility refusal"
+            return response
 
 
 # Backward compatibility alias

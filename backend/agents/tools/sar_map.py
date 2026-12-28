@@ -14,7 +14,7 @@ from backend.services.sar_analyzer import (
     render_sar_visualization_products,
 )
 from backend.services.sar_ben import BenS1Classifier
-from src.logger import logging
+from backend.logger import logging
 
 
 class SarMapTool(BaseTool):

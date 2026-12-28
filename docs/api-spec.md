@@ -3,6 +3,11 @@
 **Project:** SIH26167 — SatQuery AI  
 **Audience:** FastAPI backend and the Analyze UI (React 19 / Vite / TanStack Query / Zod / MapLibre)  
 **Status:** Contract for frontend MVP — 2026-09-02  
+> Implementation note: Some examples later in this document retain legacy
+> tool and model names. For implemented model provenance and route discipline,
+> see [Current Architecture](./CURRENT_ARCHITECTURE.md). Runtime uses
+> OpenRouter for constrained intent routing and grounded synthesis; it does
+> not use an Ollama/Qwen router or an InternVL talking model.
 **Talking VLM:** VLM via OpenRouter (e.g., `google/gemma-4-31b-it:free`) or local weights  
 **Router:** VLM Intent Router via OpenRouter with deterministic rules fallback
 

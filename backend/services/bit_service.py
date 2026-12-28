@@ -79,7 +79,8 @@ class BITService:
             model_path = self._get_configured_model_path()
             if not model_path.exists():
                 raise FileNotFoundError(
-                    f"BIT ONNX model file not found at: {model_path.name}"
+                    f"BIT ONNX model file not found at: {model_path}. "
+                    f"Place the ONNX model and its .data file in {model_path.parent}."
                 )
 
             # Validate that external weights file exists in the same folder
@@ -394,8 +395,11 @@ class BITService:
                     try:
                         tol = 0.00002 if is_wgs84 else 1.5
                         poly_geom = poly_geom.simplify(tol, preserve_topology=True)
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logging.warning(
+                            "[BIT] Polygon simplification failed for a change region: %s",
+                            exc,
+                        )
                     raw_polys.append(poly_geom)
 
             # Sort by area descending
@@ -410,7 +414,11 @@ class BITService:
                         poly_shape = shape(geom_wgs84)
                         centroid = [round(poly_shape.centroid.x, 6), round(poly_shape.centroid.y, 6)]
                         bounds = [round(c, 6) for c in poly_shape.bounds]
-                    except Exception:
+                    except Exception as exc:
+                        logging.warning(
+                            "[BIT] Change polygon reprojection failed; keeping source CRS: %s",
+                            exc,
+                        )
                         final_geom = mapping(poly_geom)
                         centroid = [round(poly_geom.centroid.x, 6), round(poly_geom.centroid.y, 6)]
                         bounds = [round(c, 6) for c in poly_geom.bounds]

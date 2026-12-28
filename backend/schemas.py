@@ -47,6 +47,10 @@ class RouterTool(str, Enum):
     VECTORIZER = "vectorizer"
     PREPROCESS = "preprocess"
     YOLO_DETECTOR = "yolo_detector"
+    ALIGN = "align"
+    COREGISTER = "coregister"
+    AGREEMENT = "agreement"
+    VECTORIZE = "vectorize"
 
 
 # ---------------------------------------------------------------------------

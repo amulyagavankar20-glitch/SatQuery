@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 
 from backend.config import settings
 from backend.schemas import RouteRequest, RouteResponse, RouterTask
-from src.logger import logging
+from backend.logger import logging
 
 
 class SlotID(str, enum.Enum):
@@ -123,11 +123,11 @@ class RuleBasedRouterAdapter(BaseRouterAdapter):
 
 
 class OpenRouterRouterAdapter(BaseRouterAdapter):
-    """Router adapter calling Qwen-VL via OpenRouter API."""
+    """Router adapter calling the configured OpenRouter model."""
 
     def __init__(self, client: Any = None):
-        from backend.agents.router import QwenRouter
-        self.router = QwenRouter(client=client)
+        from backend.agents.router import VLMRouter
+        self.router = VLMRouter(client=client)
 
     def route(self, request: RouteRequest) -> RouteResponse:
         return self.router.route_sync(request)

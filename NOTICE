@@ -6,49 +6,39 @@ problem statement SIH26167. It is not an official product of ISRO,
 the Department of Space, or SAC.
 
 The software in this repository is licensed under the MIT License
-(see LICENSE). Weights, datasets, and third-party libraries keep
-their own licenses. Do not treat a GeoTIFF you ingest as licensed
-by this project.
+(see LICENSE). Weights, datasets, and third-party libraries keep their
+own licenses. Do not treat an ingested GeoTIFF as licensed by this project.
 
 -----------------------------------------------------------------------------
-Third-party models (not shipped in this repo)
+Remote-sensing adaptation and model provenance
 -----------------------------------------------------------------------------
 
-Qwen2.5-3B-Instruct
-  Role: JSON router via Ollama (text only, no pixels)
-  Source: https://huggingface.co/Qwen/Qwen2.5-3B-Instruct
-  License: Apache License 2.0 (Qwen research license terms may also apply
-  to some checkpoints — check the model card before redistribution)
+SatQuery does not claim to have successfully fine-tuned a general-purpose
+vision-language model. OpenRouter is used for constrained text-only intent
+routing and, when configured, final synthesis from specialist evidence.
 
-InternVL3-1B (OpenGVLab)
-  Role: talking VLM (replaces GeoChat-7B at implementation)
-  Source: https://huggingface.co/OpenGVLab/InternVL3-1B
-  License: MIT (confirm the model card)
+The SAR specialist can use the reBEN ResNet50 Sentinel-1 checkpoint from
+BigEarthNet v2 (BIFOLD-BigEarthNetv2-0/resnet50-s1-v0.2.0). The checkpoint is
+optional, fetched separately, and remains subject to its upstream terms.
+Without it, the SAR path reports backscatter evidence and labels its
+heuristic scene interpretation accordingly.
 
-GeoChat (MBZUAI)
-  Role: architecture citation; graph tool IDs remain geochat_vqa /
-  geochat_describe even though the talking VLM is InternVL3-1B
-  Paper: arXiv:2311.15826
-  Source: https://github.com/mbzuai-oryx/GeoChat
+The optical specialist currently uses a spectral nine-class land-cover
+pipeline. Mapping its class fractions to BigEarthNet-19 names is a taxonomy
+mapping; it is not inference from a BigEarthNet-trained optical model.
 
-BIT (Change detection)
-  Role: silent change mask specialist (currently mocked)
-  Paper: arXiv:2103.00208
-  Source: https://github.com/justchenhao/BIT_CD
+The bi-temporal optical specialist uses the BIT-LEVIR ONNX model and its
+external data file when installed. Check upstream model and dataset terms
+before redistribution.
 
 -----------------------------------------------------------------------------
-Third-party software
+Third-party software and data
 -----------------------------------------------------------------------------
 
 Python dependencies are declared in requirements.txt.
 Frontend dependencies are declared in web/package.json.
-
-Notable stacks: FastAPI, LangGraph, SQLAlchemy, GeoAlchemy2, Rasterio,
-PostgreSQL/PostGIS, React, Vite, MapLibre GL, TanStack Query/Router, Zod.
-
------------------------------------------------------------------------------
-Data
------------------------------------------------------------------------------
+Notable stacks include FastAPI, LangGraph, SQLAlchemy, GeoAlchemy2, Rasterio,
+PostgreSQL/PostGIS, React, Vite, MapLibre GL, TanStack Query/Router, and Zod.
 
 data/fixtures/cartosat2s_demo.tif is a development fixture for ingest
 smoke tests. Operational Cartosat / RISAT / Sentinel scenes remain the

@@ -7,7 +7,9 @@ import {
   type JobView,
 } from "./schema";
 
-export const API_BASE = import.meta.env.VITE_API_BASE ?? "http://127.0.0.1:8000";
+// Relative URLs use the Vite proxy in development and same-origin Nginx in prod.
+// Set VITE_API_BASE only when serving the UI and API from separate origins.
+export const API_BASE = import.meta.env.VITE_API_BASE ?? "";
 
 export function apiUrl(path: string): string {
   if (path.startsWith("http")) return path;

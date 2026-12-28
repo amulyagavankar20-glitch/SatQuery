@@ -21,7 +21,7 @@ from backend.services.job_view import (
     safe_job_file,
 )
 from backend.services.persistence import create_job_record, persist_assets
-from backend.services.router import route_query_with_qwen
+from backend.services.router import route_query
 from backend.session import create_session, get_session_by_job_id
 
 router = APIRouter()
@@ -79,7 +79,7 @@ async def route_job(request: RouteRequest):
     """
     Route the job and return the plan.
     """
-    return await route_query_with_qwen(request)
+    return await route_query(request)
 
 
 @router.post("/run", status_code=202)

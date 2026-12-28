@@ -23,53 +23,53 @@ class Settings(BaseSettings):
     )
 
     # Database Configuration
-    POSTGRES_USER: str
-    POSTGRES_PASSWORD: str
-    POSTGRES_HOST: str
-    POSTGRES_PORT: int
-    POSTGRES_DB: str
+    POSTGRES_USER: str = "satquery"
+    POSTGRES_PASSWORD: str = "satquery"
+    POSTGRES_HOST: str = "127.0.0.1"
+    POSTGRES_PORT: int = 5432
+    POSTGRES_DB: str = "satquery"
     DATABASE_URL: str | None = None
     DATABASE_REPLICA_URL: str | None = None
-    DB_POOL_SIZE: int
-    DB_MAX_OVERFLOW: int
-    DB_POOL_TIMEOUT: int
-    DB_ECHO: bool
+    DB_POOL_SIZE: int = 10
+    DB_MAX_OVERFLOW: int = 20
+    DB_POOL_TIMEOUT: int = 30
+    DB_ECHO: bool = False
 
     # Security & JWT
-    JWT_SECRET_KEY: str
-    JWT_ALGORITHM: str
-    ACCESS_TOKEN_EXPIRE_MINUTES: int
+    JWT_SECRET_KEY: str = "development-only-change-me"
+    JWT_ALGORITHM: str = "HS256"
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 1440
 
     # Environment & Logging
-    ENVIRONMENT: str
-    LOG_LEVEL: str
+    ENVIRONMENT: str = "development"
+    LOG_LEVEL: str = "INFO"
 
     # Geospatial Settings
-    DEFAULT_SRID: int
+    DEFAULT_SRID: int = 4326
 
     # Storage Settings (Programmatic Root & Relative Paths)
     BASE_DIR: Path = Path(__file__).resolve().parent.parent
-    DATA_DIR: str
-    JOB_STORAGE_PATH: str
-    WEIGHTS_DIR: str
+    DATA_DIR: str = "data"
+    JOB_STORAGE_PATH: str = "data/jobs"
+    WEIGHTS_DIR: str = "weights"
 
     # Vision-Language Model (VLM) via OpenRouter API (Server-side)
-    VLM_PROVIDER: str
-    VLM_MODEL: str
-    VLM_COST_SAFETY_ENFORCE_FREE: bool
+    VLM_PROVIDER: str = "openrouter"
+    VLM_MODEL: str = "google/gemma-4-31b-it:free"
+    VLM_COST_SAFETY_ENFORCE_FREE: bool = True
     OPENROUTER_API_KEY: str | None = None
     QWEN_API_KEY: str | None = None  # Alias support if configured as QWEN_API_KEY in .env
     QWEN_VL_MODEL: str | None = None  # Legacy alias
-    OPENROUTER_BASE_URL: str
-    OPENROUTER_TIMEOUT_SECONDS: float
+    OPENROUTER_BASE_URL: str = "https://openrouter.ai/api/v1"
+    OPENROUTER_TIMEOUT_SECONDS: float = 120.0
 
     # Model Slotting & Weights Architecture
-    ROUTER_BACKEND: str
+    ROUTER_BACKEND: str = "auto"
     ROUTER_WEIGHTS_PATH: str | None = None
     TALKING_VLM_MODEL: str | None = None
-    TALKING_VLM_BACKEND: str
+    TALKING_VLM_BACKEND: str = "auto"
     TALKING_VLM_WEIGHTS_PATH: str | None = None
-    BIT_WEIGHTS_PATH: str | None = None
+    BIT_WEIGHTS_PATH: str | None = "models/BIT_LEVIR_model.onnx"
     FUSION_WEIGHTS_PATH: str | None = None
     # Optional flood head (Prithvi-EO Sen1Floods11).
     PRITHVI_FLOOD_WEIGHTS_PATH: str | None = None
@@ -80,7 +80,7 @@ class Settings(BaseSettings):
     BEN_S1_WEIGHTS_PATH: str | None = None
 
     # CORS
-    CORS_ORIGINS: str
+    CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173"
 
     @property
     def cors_origin_list(self) -> list[str]:

@@ -56,8 +56,14 @@ def ingest_rasters(
             try:
                 from PIL import Image
                 Image.open(preview_png).save(default_composite)
-            except Exception:
-                pass
+            except Exception as exc:
+                from backend.logger import logging
+                logging.error(
+                    "[Ingest] Failed to create composite preview for %s: %s",
+                    preview_png,
+                    exc,
+                    exc_info=True,
+                )
 
     classifier = InputClassifier()
     asset_inputs: list[dict[str, Any]] = []

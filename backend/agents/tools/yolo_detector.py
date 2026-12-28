@@ -13,7 +13,7 @@ from collections.abc import Mapping
 
 from backend.agents.tools.base import BaseTool
 from backend.services.yolo_specialist import EOYOLOSpecialist
-from src.logger import logging
+from backend.logger import logging
 
 
 class YOLODetectorTool(BaseTool):

@@ -3,7 +3,7 @@
 ARCHITECTURE RULES ENFORCED HERE:
 - ONE canonical GraphState imported from backend.agents.state (TypedDict).
   This file does NOT define a second GraphState.
-- query_router invokes QwenRouter via OpenRouter (with deterministic fallback).
+- query_router invokes VLMRouter via OpenRouter (with deterministic fallback).
 - report_generator synthesizes final answers via FinalReasoner.
 - tool_selector MUST validate against the PostgreSQL ToolRegistry.
   db_session must never be None.
@@ -30,10 +30,11 @@ from backend.agents.state import GraphState          # ← canonical, single def
 from backend.agents.tools.base import ToolResult
 from backend.agents.tools.executor import run_tool
 from backend.agents.tool_selector import ToolSelector, ToolSelectorError
-from backend.agents.router import QwenRouter, QwenRouterError
+from backend.agents.router import RouterError, VLMRouter
 from backend.agents.output_validation import validate_output
 from backend.agents.tools.preprocessing import run_preprocessing
 from backend.schemas import RouteRequest
+from backend.logger import logging
 
 
 # ---------------------------------------------------------------------------
@@ -336,7 +337,7 @@ def pair_fitness_gate(state: GraphState) -> dict[str, Any]:
 
 
 def query_router(state: GraphState) -> dict[str, Any]:
-    """Route the query by invoking QwenRouter.
+    """Route the query by invoking VLMRouter.
 
     MUST NOT read metadata["task"] as a routing shortcut.
     MUST NOT default unknown/failed routing to SINGLE_VQA.
@@ -373,9 +374,10 @@ def query_router(state: GraphState) -> dict[str, Any]:
                           message=f"Unknown injected_task: {injected_task}")
             return updates
 
-    # Production path: call QwenRouter (sync — graph nodes are not async)
-    router = QwenRouter()
-    manifest = state.get("asset_metadata") or {}
+    # Production path: call VLMRouter (sync — graph nodes are not async)
+    router = VLMRouter()
+    manifest = dict(state.get("asset_metadata") or {})
+    manifest["input_class"] = state.get("input_class") or manifest.get("input_class")
     request = RouteRequest(
         query=state.get("user_query", ""),
         manifest=manifest,
@@ -385,7 +387,7 @@ def query_router(state: GraphState) -> dict[str, Any]:
         updates["route"] = route_response
         updates["detected_task"] = route_response.task.value
         input_class_val = state.get("input_class", "SINGLE_OPTICAL")
-        selected_path = ToolSelector.TASK_TO_TOOLS.get(route_response.task, [])
+        selected_path = [tool.value for tool in route_response.tools]
         _record_event(
             state,
             "QUERY_ROUTED",
@@ -397,7 +399,7 @@ def query_router(state: GraphState) -> dict[str, Any]:
                 "selected_path": selected_path,
             },
         )
-    except QwenRouterError as exc:
+    except RouterError as exc:
         updates["status"] = "refused"
         updates["refusal_reason"] = f"Routing failed: {exc}"
         _record_event(state, "REFUSED", "query_router", message=str(exc))
@@ -443,8 +445,12 @@ def tool_selector(state: GraphState) -> dict[str, Any]:
     try:
         input_class_enum = InputClass(input_class_value)
     except ValueError:
-        input_class_enum = InputClass.SINGLE_OPTICAL
-        warnings.append(f"Unknown input_class '{input_class_value}'; defaulting to SINGLE_OPTICAL.")
+        reason = f"Unsupported input class '{input_class_value}'; refusing to select a specialist path."
+        updates["status"] = "refused"
+        updates["refusal_reason"] = reason
+        updates["warnings"] = warnings
+        _record_event(state, "REFUSED", "tool_selector", message=reason)
+        return updates
 
     db = _get_db(state)
     try:
@@ -460,8 +466,8 @@ def tool_selector(state: GraphState) -> dict[str, Any]:
     finally:
         try:
             db.close()
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.warning("[Graph] Failed to close tool-selector DB session: %s", exc)
 
     return updates
 
@@ -543,8 +549,8 @@ def _execute_tool(state: GraphState, tool_id: str, params: Mapping[str, Any]) ->
     finally:
         try:
             db.close()
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.warning("[Graph] Failed to close execution DB session: %s", exc)
 
     existing_results.append(result)
     updates["specialist_results"] = existing_results
@@ -772,7 +778,11 @@ def agreement(state: GraphState) -> dict[str, Any]:
 def evidence_fusion(state: GraphState) -> dict[str, Any]:
     updates = _visit(state, "evidence_fusion")
 
-    results: list[ToolResult] = list(state.get("specialist_results", []))  # type: ignore[arg-type]
+    selected = set(state.get("selected_tools", []))
+    results: list[ToolResult] = [
+        result for result in state.get("specialist_results", [])  # type: ignore[arg-type]
+        if result.tool_id in selected
+    ]
     input_class_val = str(state.get("input_class") or "")
     assets = state.get("assets") or []
     active_slot = state.get("active_slot") or (state.get("asset_metadata") or {}).get("active_slot")
@@ -797,7 +807,9 @@ def evidence_fusion(state: GraphState) -> dict[str, Any]:
             spatial_evidence.extend(r.spatial_refs)
 
     # Run output validation (before final reporting)
-    validation = validate_output(state)
+    validation_state = dict(state)
+    validation_state["specialist_results"] = filtered_results
+    validation = validate_output(validation_state)
     _record_event(
         state,
         "EVIDENCE_FUSED",
@@ -852,7 +864,11 @@ def report_generator(state: GraphState) -> dict[str, Any]:
     is_refused = state.get("status") == "refused"
     is_failed = state.get("status") == "failed"
 
-    results: list[ToolResult] = list(state.get("specialist_results", []))  # type: ignore[arg-type]
+    selected_tools = set(state.get("selected_tools", []))
+    results: list[ToolResult] = [
+        result for result in state.get("specialist_results", [])  # type: ignore[arg-type]
+        if result.tool_id in selected_tools
+    ]
     confidence_obj = state.get("confidence")
 
     # Determine final answer — never fabricate from failed/refused executions
@@ -862,13 +878,30 @@ def report_generator(state: GraphState) -> dict[str, Any]:
     user_query = state.get("user_query", "")
 
     if not is_refused and not is_failed:
+        successful_results = [result for result in results if result.status == "success" and result.result is not None]
+        if not successful_results:
+            reason = "No selected specialist produced usable evidence for this request."
+            updates["status"] = "failed"
+            updates["refusal_reason"] = reason
+            updates["failure_reason"] = reason
+            updates["final_answer"] = reason
+            updates["report"] = {
+                "job_id": state.get("job_id"), "original_query": user_query,
+                "input_class": input_class_val, "detected_task": state.get("detected_task"),
+                "selected_tools": state.get("selected_tools", []), "execution_summary": _visited_nodes(state),
+                "final_answer": reason, "reasoning_provenance": "evidence_gate",
+                "evidence_summary": [], "spatial_evidence_references": [],
+                "warnings": state.get("warnings", []), "refusal_reason": reason,
+                "failure_reason": reason,
+            }
+            return updates
         from backend.agents.final_reasoner import get_final_reasoner
         reasoner = get_final_reasoner()
 
         scene_stats = None
         detections = None
         lulc_ans = None
-        for r in results:
+        for r in successful_results:
             if isinstance(r.result, dict):
                 if "scene_statistics" in r.result and not scene_stats:
                     scene_stats = r.result["scene_statistics"]
@@ -877,13 +910,12 @@ def report_generator(state: GraphState) -> dict[str, Any]:
                 if r.tool_id == "lulc_map" and r.status == "success":
                     lulc_ans = r.result.get("answer")
 
-        image_refs = _raw_raster_refs(state) or _image_refs(state)
         final_answer, reasoning_provenance = reasoner.reason_sync(
             query=user_query,
-            specialist_results=results,
+            specialist_results=successful_results,
             scene_statistics=scene_stats,
             detections=detections,
-            image_refs=image_refs,
+            image_refs=[],
             input_class=input_class_val,
         )
         recovery_note = state.get("modality_recovery_note")
@@ -999,7 +1031,7 @@ def after_preprocess(state: GraphState) -> str:
             return "sar_map"
 
     # Route explicit object queries or yolo_detector selection
-    if "yolo_detector" in selected_tools or (query_plan.get("intent") == "OBJECT_QUERY" and input_class in ("SINGLE_OPTICAL", InputClass.SINGLE_OPTICAL.value)):
+    if "yolo_detector" in selected_tools:
         return "yolo_detector"
 
     if task in (RouterTask.SINGLE_VQA.value, RouterTask.CAPTIONING.value, RouterTask.GROUNDING.value):

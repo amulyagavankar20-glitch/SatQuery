@@ -57,9 +57,9 @@ CAPABILITY_MATRIX: dict[str, dict[str, Any]] = {
 
 # Strict task-to-input compatibility matrix (§5, §6)
 TASK_INPUT_COMPATIBILITY: dict[RouterTask, set[InputClass]] = {
-    RouterTask.SINGLE_VQA: {InputClass.SINGLE_OPTICAL, InputClass.SINGLE_SAR, InputClass.OPTICAL_SAR},
-    RouterTask.CAPTIONING: {InputClass.SINGLE_OPTICAL, InputClass.SINGLE_SAR, InputClass.OPTICAL_SAR},
-    RouterTask.GROUNDING: {InputClass.SINGLE_OPTICAL, InputClass.SINGLE_SAR, InputClass.OPTICAL_SAR},
+    RouterTask.SINGLE_VQA: {InputClass.SINGLE_OPTICAL, InputClass.SINGLE_SAR},
+    RouterTask.CAPTIONING: {InputClass.SINGLE_OPTICAL, InputClass.SINGLE_SAR},
+    RouterTask.GROUNDING: {InputClass.SINGLE_OPTICAL, InputClass.SINGLE_SAR},
     RouterTask.CHANGE_DETECTION: {InputClass.BI_TEMPORAL},
     RouterTask.CHANGE_VQA: {InputClass.BI_TEMPORAL},
     RouterTask.OPTICAL_SAR_ANALYSIS: {InputClass.OPTICAL_SAR},
@@ -70,8 +70,8 @@ TASK_TO_TOOLS: dict[RouterTask, list[str]] = {
     RouterTask.SINGLE_VQA: ["preprocess", "lulc_map"],
     RouterTask.CAPTIONING: ["preprocess", "lulc_map"],
     RouterTask.GROUNDING: ["preprocess", "lulc_map"],
-    RouterTask.CHANGE_DETECTION: ["preprocess", "bit_cd"],
-    RouterTask.CHANGE_VQA: ["preprocess", "bit_cd"],
+    RouterTask.CHANGE_DETECTION: ["preprocess", "align", "bit_cd", "vectorize"],
+    RouterTask.CHANGE_VQA: ["preprocess", "align", "bit_cd", "vectorize"],
     RouterTask.OPTICAL_SAR_ANALYSIS: ["preprocess", "coregister", "fusion_s1s2", "agreement"],
 }
 

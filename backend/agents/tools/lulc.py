@@ -18,6 +18,7 @@ from PIL import Image
 
 from backend.config import settings
 from .base import BaseTool
+from backend.logger import logging
 
 DW_CLASSES: tuple[str, ...] = (
     "water",
@@ -174,8 +175,8 @@ def _read_raster_with_meta(path: str) -> tuple[np.ndarray, dict[str, Any], dict[
                     bands["gray"] = gray
                     rgb = np.stack([gray, gray, gray], axis=-1)
                     return rgb, meta, bands
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.warning("[LULC] Real GeoTIFF metadata read failed: %s", exc)
 
     from backend.services.geospatial import _infer_fallback_bounds
     img = Image.open(p).convert("RGB")
@@ -458,8 +459,8 @@ def _mask_to_real_geojson(
                         "geometry": wgs_geom,
                     }
                 ]
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.warning("[LULC] Spatial raster mask vectorization failed: %s", exc)
 
     # Method B: Vectorize using effective bounding box
     from backend.services.geospatial import _infer_fallback_bounds
@@ -493,8 +494,8 @@ def _mask_to_real_geojson(
                         "geometry": mapping(union),
                     }
                 ]
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.warning("[LULC] Bounding-box mask vectorization failed: %s", exc)
 
     return []
 
@@ -550,7 +551,10 @@ def _extract_object_detections(
                             tol = 0.00003 if ("4326" in str(src_crs)) else 1.5
                             s = s.simplify(tol, preserve_topology=True)
                         except Exception:
-                            pass
+                            logging.warning(
+                                "[LULC] Object polygon simplification failed: %s",
+                                exc,
+                            )
                         polys.append(s)
 
             polys.sort(key=lambda p: p.area, reverse=True)
@@ -601,8 +605,8 @@ def _extract_object_detections(
                     },
                     "geometry": wgs_geom,
                 })
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.warning("[LULC] Real-CRS object extraction failed: %s", exc)
 
     # Fallback using bounding box
     from backend.services.geospatial import _infer_fallback_bounds
@@ -644,8 +648,8 @@ def _extract_object_detections(
                     "confidence": 0.85,
                     "image_position": "center",
                 })
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.warning("[LULC] Fallback object extraction failed: %s", exc)
 
     return detections, features
 
@@ -675,8 +679,8 @@ def _save_mask_artifacts(
         is_pos = mask > 0
         rgba[is_pos] = cfg["rgba"]
         Image.fromarray(rgba, mode="RGBA").save(mask_png)
-    except Exception:
-        pass
+    except Exception as exc:
+        logging.warning("[LULC] PNG mask artifact creation failed: %s", exc)
 
     if meta.get("is_geotiff") and meta.get("transform") is not None:
         try:
@@ -695,8 +699,8 @@ def _save_mask_artifacts(
                 nodata=0,
             ) as dst:
                 dst.write((mask > 0).astype(np.uint8), 1)
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.warning("[LULC] GeoTIFF mask artifact creation failed: %s", exc)
 
     return {
         "mask_tif": str(mask_tif) if mask_tif.is_file() else "",

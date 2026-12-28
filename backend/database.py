@@ -7,8 +7,8 @@ from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker, SessionTransa
 
 from backend.config import settings
 import sys
-from src.logger import logging
-from src.exception import CustomException
+from backend.logger import logging
+from backend.exceptions import CustomException
 
 # Primary Engine (Writes)
 engine = create_engine(

@@ -15,7 +15,7 @@ from collections.abc import Mapping
 
 from backend.agents.tools.base import BaseTool
 from backend.services.bit_service import BITService
-from src.logger import logging
+from backend.logger import logging
 
 
 class BITChangeDetectionTool(BaseTool):
