@@ -27,6 +27,27 @@ def test_sar_ben_classifier_predict():
     assert "score" in tags[0]
 
 
+def test_sar_tool_returns_nonempty_answer_from_local_weights(tmp_path):
+    import rasterio
+
+    tif_path = tmp_path / "dual_pol.tif"
+    stack = np.random.uniform(0.01, 0.5, size=(2, 48, 48)).astype(np.float32)
+    with rasterio.open(
+        tif_path, "w", driver="GTiff", height=48, width=48, count=2, dtype="float32"
+    ) as dst:
+        dst.write(stack)
+
+    result = SarMapTool().execute({
+        "image_refs": [str(tif_path)],
+        "question": "Describe this SAR scene",
+    })
+
+    assert result.status == "success"
+    assert result.result["answer"].strip()
+    assert result.result["scene_tags"]
+    assert result.result["scene_statistics"]["bounds"] is None
+
+
 def test_sar_asset_graph_routing_to_sar_map(tmp_path):
     """Verify SAR single asset query routes to sar_map and never to lulc_map."""
     import rasterio

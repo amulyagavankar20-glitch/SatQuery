@@ -35,7 +35,10 @@ class SarMapTool(BaseTool):
         scene_stats: dict[str, Any] = {}
         if path.suffix.lower() in {".tif", ".tiff"} and path.is_file():
             try:
-                scene_stats = compute_sar_scene_statistics(path)
+                with rasterio.open(path) as src:
+                    has_dual_pol = src.count >= 2
+                if has_dual_pol:
+                    scene_stats = compute_sar_scene_statistics(path)
             except Exception as exc:
                 logging.warning(f"[SAR] backscatter stats failed: {exc}")
 
@@ -63,6 +66,10 @@ class SarMapTool(BaseTool):
                 logging.warning(f"[SAR] visualization failed: {exc}")
 
         answer = _prose(question, scene_stats, tags, backend)
+        if not scene_stats and not tags:
+            raise RuntimeError(
+                "SAR analysis is unavailable: no calibrated VV/VH statistics or reBEN classification evidence was produced."
+            )
         talk = _try_gemma_talk(path, question, answer)
         if talk:
             answer = f"{talk}\n\n{answer}"
