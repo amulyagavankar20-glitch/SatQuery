@@ -62,7 +62,7 @@ def test_graph_recovers_sar_wording_on_optical_asset():
         "session_id": "test-session-1",
         "user_query": "What objects are visible in this SAR image?",
         "input_class": "SINGLE_OPTICAL",
-        "assets": [{"filename": "S2_T2.tif", "modality": "OPTICAL", "file_path": "data/S2_T2.tif"}],
+        "assets": [{"filename": "S2_T2.tif", "modality": "OPTICAL", "file_path": "data/fixtures/synthetic_optical_demo.tif"}],
         "asset_metadata": {"input_class": "SINGLE_OPTICAL"},
         "pair_fitness": None,
         "warnings": [],
