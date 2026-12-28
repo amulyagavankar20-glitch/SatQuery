@@ -79,6 +79,9 @@ class BITChangeDetectionTool(BaseTool):
                 bounds=params.get("bounds"),
             )
 
+            if not res.get("success"):
+                raise RuntimeError(res.get("error") or "BIT change detection did not complete successfully.")
+
             stats = res.get("statistics", {})
             geojson = res.get("geojson", {})
             features = geojson.get("features", [])
@@ -110,7 +113,7 @@ class BITChangeDetectionTool(BaseTool):
                 if obj:
                     analysis_objects.append(obj.model_dump())
 
-            mask_file_id = str(overlay_path) if overlay_path else f"BIT_CD_MASK_{time.time():.0f}"
+            mask_file_id = str(overlay_path) if overlay_path else None
             return {
                 "mask_id": mask_file_id,
                 "statistics": stats,
@@ -126,19 +129,13 @@ class BITChangeDetectionTool(BaseTool):
 
         except Exception as e:
             logging.error(f"[BIT_CD] Real inference error: {e}", exc_info=True)
-            # If model cannot be loaded (e.g. test environment without weights), return error
-            return {
-                "error": str(e),
-                "mask_id": "ERROR_BIT_CD_FAILED",
-                "statistics": {"change_percentage": 0.0, "changed_pixels": 0, "region_count": 0},
-                "summary": f"BIT change detection encountered an error: {e}",
-            }
+            raise RuntimeError(f"BIT change detection unavailable: {e}") from e
 
     def postprocess(self, raw_output: Any) -> Any:
         return raw_output
 
     def explain_execution(self, result: Any) -> str:
-        if isinstance(result, dict) and "statistics" in result:
+        if isinstance(result, dict) and result.get("statistics"):
             stats = result["statistics"]
             pct = stats.get("change_percentage", 0.0)
             regions = stats.get("region_count", 0)
@@ -147,4 +144,4 @@ class BITChangeDetectionTool(BaseTool):
                 f"BIT LEVIR ONNX analyzed bi-temporal optical rasters and identified {pct:.2f}% "
                 f"change ({area} m²) across {regions} polygon cluster(s)."
             )
-        return "BIT change detection completed."
+        return "BIT change detection did not return verified statistics."

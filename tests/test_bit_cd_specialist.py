@@ -20,3 +20,22 @@ def test_bit_service_instantiation():
 def test_bit_onnx_model_availability():
     onnx_path = Path("models/BIT_LEVIR_model.onnx")
     assert onnx_path.exists(), "BIT-LEVIR ONNX model file must exist in models/"
+
+
+def test_bit_inference_error_is_reported_as_tool_failure(tmp_path):
+    before = tmp_path / "before.png"
+    after = tmp_path / "after.png"
+    before.write_bytes(b"test")
+    after.write_bytes(b"test")
+
+    class BrokenBITService:
+        def run_change_detection(self, **kwargs):
+            raise FileNotFoundError("BIT model unavailable for this test")
+
+    tool = BITChangeDetectionTool()
+    tool.bit_service = BrokenBITService()
+    result = tool.execute({"pre_image": str(before), "post_image": str(after)})
+
+    assert result.status == "error"
+    assert result.result is None
+    assert "BIT change detection unavailable" in result.explanation
