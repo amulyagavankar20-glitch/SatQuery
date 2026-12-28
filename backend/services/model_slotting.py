@@ -287,12 +287,9 @@ class OpticalSARFusionAdapter(BaseSpecialistAdapter):
         self.is_slotted = weights_path is not None and weights_path.exists()
 
     def fuse_and_assess_agreement(self, optical_path: str, sar_path: str) -> dict[str, Any]:
-        return {
-            "fusion_id": f"fused_{Path(optical_path).stem}_{Path(sar_path).stem}",
-            "agreement_score": 0.89 if self.is_slotted else 0.85,
-            "agreement_label": "HIGH",
-            "is_slotted": self.is_slotted,
-        }
+        raise RuntimeError(
+            "Optical/SAR fusion is unavailable: no trained fusion implementation is configured."
+        )
 
 
 # ============================================================================
@@ -440,14 +437,14 @@ class ModelSlotRegistry:
         fusion_weight = self.weights_root / "specialists" / "fusion_s1s2.pt"
         slots.append(ModelSlotInfo(
             slot_id=SlotID.FUSION_S1S2.value,
-            name="Optical-SAR Fusion Head",
+            name="Optical-SAR Fusion",
             target_model="Dual Encoder Feature Fusion",
-            status="ready" if fusion_weight.exists() else "standby",
-            backend_type=SlotBackendType.LOCAL_WEIGHTS if fusion_weight.exists() else SlotBackendType.STANDBY,
-            weights_path=str(fusion_weight) if fusion_weight.exists() else None,
+            status="unavailable",
+            backend_type=SlotBackendType.STANDBY,
+            weights_path=None,
             weights_expected_at=str(fusion_weight),
-            description="Cross-modal feature alignment and consistency assessment between S1/SAR and S2/Optical.",
-            notes="Ready to slot via weights/specialists/fusion_s1s2.pt.",
+            description="No trained optical/SAR fusion inference implementation is configured.",
+            notes="Fusion and agreement results are unavailable.",
         ))
 
         return slots

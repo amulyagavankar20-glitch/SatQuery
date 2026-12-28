@@ -105,13 +105,15 @@ class FusionTool(BaseTool):
         return dict(params)
 
     def infer(self, params: Mapping[str, Any]) -> Any:
-        return "FUSION_OUTPUT"
+        raise RuntimeError(
+            "Optical/SAR fusion is unavailable: no trained fusion weights are configured."
+        )
 
     def postprocess(self, raw_output: Any) -> Any:
         return {"fusion_id": raw_output}
 
     def explain_execution(self, result: Any) -> str:
-        return "Fusion combined optical and SAR inputs."
+        return "Optical/SAR fusion did not run."
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -131,10 +133,12 @@ class AgreementTool(BaseTool):
         return dict(params)
 
     def infer(self, params: Mapping[str, Any]) -> Any:
-        return {"agreement_score": "HIGH", "fusion_ref": params["fusion_id"]}
+        raise RuntimeError(
+            "Optical/SAR agreement is unavailable because no real fusion evidence was produced."
+        )
 
     def postprocess(self, raw_output: Any) -> Any:
         return raw_output
 
     def explain_execution(self, result: Any) -> str:
-        return "Agreement assessed cross-modal consistency between optical and SAR."
+        return "Optical/SAR agreement was not assessed."

@@ -754,21 +754,21 @@ def coregister(state: GraphState) -> dict[str, Any]:
 
 
 def fusion_s1s2(state: GraphState) -> dict[str, Any]:
-    params = {"optical_ref": "optical_placeholder", "sar_ref": "sar_placeholder",
-               "input_refs": _image_refs(state)}
+    params = {"optical_ref": None, "sar_ref": None, "input_refs": _image_refs(state)}
     result_updates = _execute_tool(state, "fusion_s1s2", params)
     results: list[ToolResult] = result_updates.get("specialist_results", [])
     if results:
         result_updates["fusion_result"] = results[-1]
+        if results[-1].status != "success":
+            result_updates["status"] = "failed"
+            result_updates["failure_reason"] = results[-1].explanation
     _record_event(state, "FUSION_COMPLETED", "fusion_s1s2", tool_id="fusion_s1s2")
     return result_updates
 
 
 def agreement(state: GraphState) -> dict[str, Any]:
     fusion_result = state.get("fusion_result")
-    fusion_id = "MOCK_FUSION_OUTPUT"
-    if fusion_result and isinstance(fusion_result.result, dict):
-        fusion_id = fusion_result.result.get("fusion_id", fusion_id)
+    fusion_id = fusion_result.result.get("fusion_id") if fusion_result and isinstance(fusion_result.result, dict) else None
     params = {"fusion_id": fusion_id, "input_refs": _image_refs(state)}
     result_updates = _execute_tool(state, "agreement", params)
     _record_event(state, "AGREEMENT_COMPLETED", "agreement")
