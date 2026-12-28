@@ -28,6 +28,12 @@ from backend.agents.final_reasoner import _synthesize_optical_lulc_answer
 from backend.agents.tools.lulc import LulcMapTool, _mask_to_real_geojson
 
 
+def test_target_synonyms_respect_word_boundaries():
+    assert normalize_target_class("Describe this street") is None
+    assert normalize_target_class("Describe the tree cover") == TargetClass.TREES
+    assert build_query_plan("Describe this street").target_class is None
+
+
 def test_query_plan_creation_scene_explanation():
     plan = build_query_plan("Explain me this TIFF image")
     assert plan.intent == QueryIntent.SCENE_EXPLANATION

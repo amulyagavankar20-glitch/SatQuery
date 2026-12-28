@@ -7,6 +7,7 @@ synonym normalization, and QueryPlan construction.
 
 from __future__ import annotations
 
+import re
 from enum import Enum
 from typing import Any
 from pydantic import BaseModel, Field
@@ -82,41 +83,45 @@ SYNONYM_MAP: dict[TargetClass, list[str]] = {
 def normalize_target_class(query: str) -> TargetClass | None:
     """Extract canonical TargetClass from query text with synonym normalization."""
     q = query.lower()
+
+    def contains_synonym(synonym: str) -> bool:
+        pattern = rf"(?<!\w){re.escape(synonym)}(?!\w)"
+        return re.search(pattern, q) is not None
     
     # Check Flood first
     for syn in SYNONYM_MAP[TargetClass.FLOOD]:
-        if syn in q:
+        if contains_synonym(syn):
             return TargetClass.FLOOD
 
     # Check Built / Urban
     for syn in SYNONYM_MAP[TargetClass.BUILT]:
-        if syn in q:
+        if contains_synonym(syn):
             return TargetClass.BUILT
 
     # Check Water
     for syn in SYNONYM_MAP[TargetClass.WATER]:
-        if syn in q:
+        if contains_synonym(syn):
             return TargetClass.WATER
 
     # Check specific vegetation subclasses before generic vegetation
     for syn in SYNONYM_MAP[TargetClass.TREES]:
-        if syn in q:
+        if contains_synonym(syn):
             return TargetClass.TREES
 
     for syn in SYNONYM_MAP[TargetClass.GRASS]:
-        if syn in q:
+        if contains_synonym(syn):
             return TargetClass.GRASS
 
     for syn in SYNONYM_MAP[TargetClass.CROPS]:
-        if syn in q:
+        if contains_synonym(syn):
             return TargetClass.CROPS
 
     for syn in SYNONYM_MAP[TargetClass.BARE]:
-        if syn in q:
+        if contains_synonym(syn):
             return TargetClass.BARE
 
     for syn in SYNONYM_MAP[TargetClass.VEGETATION]:
-        if syn in q:
+        if contains_synonym(syn):
             return TargetClass.VEGETATION
 
     return None
