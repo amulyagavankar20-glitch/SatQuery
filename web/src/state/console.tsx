@@ -14,7 +14,6 @@ import { apiUrl, fetchHealth, fetchJob, ingestRasters, runJob } from "@/lib/api"
 import { DEFAULT_LAYERS } from "@/lib/constants";
 import { demoById } from "@/lib/demos";
 import { loadJobs, saveJobs } from "@/lib/jobs-store";
-import { mockAssistantTurn } from "@/lib/mock";
 import { TERMINAL_STATUSES, type JobView } from "@/lib/schema";
 import type { AssistantTurn, BBox, DemoId, JobRecord, LayerId, OverlayCollection, SceneSlot, TraceStep, Turn } from "@/lib/types";
 import { copyText, sleep } from "@/lib/utils";
@@ -632,9 +631,24 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
       }
 
       if (!result) {
-        // Only trigger mock turn for client-side demo exploration when no real files are uploaded or API is offline
-        await sleep(2000);
-        result = mockAssistantTurn(query, snapshot);
+        const message = !apiUp
+          ? "SatQuery API is offline. Reconnect and retry; no analysis was run."
+          : resolvedFiles.length === 0
+            ? "No readable uploaded image is available. Attach an image and retry."
+            : "The analysis did not reach a terminal server status before the request timed out.";
+        result = {
+          role: "assistant",
+          status: "failed",
+          jobId: `err-${Date.now()}`,
+          answer: message,
+          bounds: snapshot[0]?.bounds ?? DEFAULT_BOUNDS,
+          opticalUrl: snapshot.find((s) => s.modality === "OPTICAL")?.previewUrl ?? null,
+          sarUrl: snapshot.find((s) => s.modality === "SAR")?.previewUrl ?? null,
+          compareUrl: snapshot.find((s) => s.slot === "T2" && s.modality === "OPTICAL")?.previewUrl ?? null,
+          overlays: { type: "FeatureCollection", features: [] },
+          trace: [],
+          error: message,
+        };
       }
 
       const completed: AssistantTurn = { ...result, id: pendingId };
