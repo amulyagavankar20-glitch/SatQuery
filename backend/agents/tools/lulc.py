@@ -136,7 +136,7 @@ def _read_raster_with_meta(path: str) -> tuple[np.ndarray, dict[str, Any], dict[
                 meta["height"] = src.height
                 meta["is_geotiff"] = True
                 try:
-                    if src.crs:
+                    if src.crs and not getattr(src.transform, "is_identity", False):
                         b = list(transform_bounds(src.crs, "EPSG:4326", *src.bounds))
                         if len(b) == 4 and -180 <= b[0] <= 180 and -90 <= b[1] <= 90 and -180 <= b[2] <= 180 and -90 <= b[3] <= 90:
                             meta["bounds_wgs84"] = b
@@ -178,14 +178,12 @@ def _read_raster_with_meta(path: str) -> tuple[np.ndarray, dict[str, Any], dict[
         except Exception as exc:
             logging.warning("[LULC] Real GeoTIFF metadata read failed: %s", exc)
 
-    from backend.services.geospatial import _infer_fallback_bounds
     img = Image.open(p).convert("RGB")
     max_side = 512
     if max(img.size) > max_side:
         img.thumbnail((max_side, max_side), Image.Resampling.BILINEAR)
     meta["width"], meta["height"] = img.size
     meta["band_count"] = 3
-    meta["bounds_wgs84"] = _infer_fallback_bounds(p.name)
     rgb = np.asarray(img, dtype=np.float32) / 255.0
     bands["red"] = rgb[:, :, 0]
     bands["green"] = rgb[:, :, 1]
@@ -463,8 +461,7 @@ def _mask_to_real_geojson(
             logging.warning("[LULC] Spatial raster mask vectorization failed: %s", exc)
 
     # Method B: Vectorize using effective bounding box
-    from backend.services.geospatial import _infer_fallback_bounds
-    eff_bounds = meta.get("bounds_wgs84") or bounds or _infer_fallback_bounds(meta.get("filename", ""))
+    eff_bounds = meta.get("bounds_wgs84") or bounds
     if eff_bounds and len(eff_bounds) == 4 and -180 <= eff_bounds[0] <= 180 and -90 <= eff_bounds[1] <= 90:
         try:
             import rasterio.features
@@ -579,18 +576,31 @@ def _extract_object_detections(
                     w_minx, w_miny, w_maxx, w_maxy = minx, miny, maxx, maxy
                     w_cx, w_cy = cx, cy
 
-                area_m2 = round(s.area, 1) if ("EPSG:326" in str(src_crs) or "EPSG:3857" in str(src_crs)) else round(s.area * 111320 * 111320, 1)
+                from rasterio.crs import CRS
+                raster_crs = CRS.from_user_input(src_crs)
+                area_m2 = None
+                if raster_crs.is_geographic:
+                    try:
+                        from pyproj import Geod
+                        area_m2 = round(abs(Geod(ellps="WGS84").geometry_area_perimeter(shape(wgs_geom))[0]), 1)
+                    except ImportError:
+                        area_m2 = None
+                else:
+                    unit_factor = raster_crs.axis_info[0].unit_conversion_factor or 1.0
+                    area_m2 = round(s.area * unit_factor**2, 1)
 
                 det_id = f"det_{kind}_{i}"
-                detections.append({
+                detection = {
                     "id": det_id,
                     "type": f"{kind}_cluster",
                     "bbox_wgs84": [round(w_minx, 6), round(w_miny, 6), round(w_maxx, 6), round(w_maxy, 6)],
                     "centroid_wgs84": [round(w_cx, 6), round(w_cy, 6)],
-                    "area_m2": area_m2,
-                    "confidence": 0.88,
+                    "pixel_count": int(round(s.area / max(abs(transform.a * transform.e - transform.b * transform.d), 1e-12))),
                     "image_position": "center",
-                })
+                }
+                if area_m2 is not None:
+                    detection["area_m2"] = area_m2
+                detections.append(detection)
                 features.append({
                     "type": "Feature",
                     "properties": {
@@ -598,8 +608,7 @@ def _extract_object_detections(
                         "feature_type": "DETECTION",
                         "kind": "grounding",
                         "class": kind,
-                        "label": f"{kind.replace('_', ' ').title()} Cluster #{i} (~{area_m2:,.0f} m²)",
-                        "confidence": 0.88,
+                        "label": f"{kind.replace('_', ' ').title()} Cluster #{i}" + (f" (~{area_m2:,.0f} m²)" if area_m2 is not None else ""),
                         "fill": "#00f0ff" if kind == "water" else ("#ff4757" if kind == "built" else "#2ed573"),
                         "stroke": "#00f0ff" if kind == "water" else ("#ff6b81" if kind == "built" else "#2ed573"),
                     },
@@ -609,8 +618,7 @@ def _extract_object_detections(
             logging.warning("[LULC] Real-CRS object extraction failed: %s", exc)
 
     # Fallback using bounding box
-    from backend.services.geospatial import _infer_fallback_bounds
-    eff_bounds = meta.get("bounds_wgs84") or bounds or _infer_fallback_bounds(meta.get("filename", ""))
+    eff_bounds = meta.get("bounds_wgs84") or bounds
     if not detections and mask.sum() > 0:
         try:
             from scipy.ndimage import label as _scipy_label, find_objects
@@ -624,30 +632,28 @@ def _extract_object_detections(
                 if pixel_count < 10:
                     continue
 
+                det_id = f"det_{kind}_{i}"
                 if eff_bounds and len(eff_bounds) == 4 and -180 <= eff_bounds[0] <= 180 and -90 <= eff_bounds[1] <= 90:
                     minx, miny, maxx, maxy = eff_bounds
                     w_minx = minx + (xslice.start / w) * (maxx - minx)
                     w_maxx = minx + (xslice.stop / w) * (maxx - minx)
                     w_miny = maxy - (yslice.stop / h) * (maxy - miny)
                     w_maxy = maxy - (yslice.start / h) * (maxy - miny)
+                    detections.append({
+                        "id": det_id,
+                        "type": f"{kind}_cluster",
+                        "bbox_wgs84": [round(w_minx, 6), round(w_miny, 6), round(w_maxx, 6), round(w_maxy, 6)],
+                        "pixel_count": pixel_count,
+                        "pixel_percentage": round(pixel_count / max(1, h * w) * 100.0, 4),
+                    })
                 else:
-                    w_minx, w_maxx = 72.01, 72.03
-                    w_miny, w_maxy = 22.75, 22.77
-
-                w_cx = (w_minx + w_maxx) / 2.0
-                w_cy = (w_miny + w_maxy) / 2.0
-                area_m2 = pixel_count * 100.0
-
-                det_id = f"det_{kind}_{i}"
-                detections.append({
-                    "id": det_id,
-                    "type": f"{kind}_cluster",
-                    "bbox_wgs84": [round(w_minx, 6), round(w_miny, 6), round(w_maxx, 6), round(w_maxy, 6)],
-                    "centroid_wgs84": [round(w_cx, 6), round(w_cy, 6)],
-                    "area_m2": area_m2,
-                    "confidence": 0.85,
-                    "image_position": "center",
-                })
+                    detections.append({
+                        "id": det_id,
+                        "type": f"{kind}_cluster",
+                        "pixel_bbox": [int(xslice.start), int(yslice.start), int(xslice.stop), int(yslice.stop)],
+                        "pixel_count": pixel_count,
+                        "pixel_percentage": round(pixel_count / max(1, h * w) * 100.0, 4),
+                    })
         except Exception as exc:
             logging.warning("[LULC] Fallback object extraction failed: %s", exc)
 
@@ -940,16 +946,18 @@ class LulcMapTool(BaseTool):
         for i, ov in enumerate(overlays):
             geom = ov.get("geometry")
             props = ov.get("properties", {})
+            if props.get("confidence") is None:
+                continue
             obj = validate_and_build_analysis_object(
                 object_id=f"obj_lulc_{target_kind or 'feat'}_{i+1}",
                 target=target_kind or "land_cover_region",
                 modality="OPTICAL",
-                sensor="Sentinel-2",
+                sensor=meta.get("sensor"),
                 scene_id=str(job_id) if job_id else None,
                 asset_id=None,
                 geometry=geom,
                 label=f"{str(target_kind).replace('_', ' ').capitalize()} Feature {i+1}",
-                confidence=float(props.get("confidence", target_share or 0.85)),
+                confidence=float(props["confidence"]),
                 source_model="DynamicWorld" if backend.startswith("dynamic_world") else "Spectral-9Class-LULC",
                 provenance={"tool": "lulc_map", "focus": focus, "target_kind": target_kind},
                 scene_bounds_wgs84=meta.get("bounds_wgs84") or bbox,
@@ -978,7 +986,7 @@ class LulcMapTool(BaseTool):
                 "target_class": target_class.value if target_class else None,
                 "target_kind": target_kind,
                 "bounds": meta.get("bounds_wgs84") or bbox,
-                "crs": str(meta.get("crs") or "EPSG:4326"),
+                "crs": str(meta["crs"]) if meta.get("crs") else None,
                 "has_spatial_mask": len(overlays) > 0,
             },
         }

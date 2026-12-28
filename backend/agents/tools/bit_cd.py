@@ -88,31 +88,6 @@ class BITChangeDetectionTool(BaseTool):
             overlay_path = res.get("overlay_path")
             summary = res.get("summary", "")
 
-            # Build validated AnalysisObjects for each detected change polygon
-            from backend.services.mask_validator import validate_and_build_analysis_object
-            analysis_objects = []
-            input_modality = str(params.get("modality") or "OPTICAL")
-            for i, feat in enumerate(features):
-                geom = feat.get("geometry")
-                props = dict(feat.get("properties", {}))
-                props.setdefault("kind", "change")
-                obj = validate_and_build_analysis_object(
-                    object_id=f"obj_change_{i+1}",
-                    target="change",
-                    modality=input_modality,
-                    sensor=params.get("sensor") or ("Sentinel-1" if input_modality == "SAR" else "Sentinel-2"),
-                    scene_id=params.get("scene_id"),
-                    asset_id=params.get("asset_id"),
-                    geometry=geom,
-                    label=props.get("label") or f"Temporal Change Feature #{i+1}",
-                    confidence=float(props.get("confidence", 0.92)),
-                    source_model="BIT-LEVIR-ONNX",
-                    provenance={"tool": "bit_cd", "pre": str(pre_source), "post": str(post_source)},
-                    properties=props,
-                )
-                if obj:
-                    analysis_objects.append(obj.model_dump())
-
             mask_file_id = str(overlay_path) if overlay_path else None
             return {
                 "mask_id": mask_file_id,
@@ -120,7 +95,7 @@ class BITChangeDetectionTool(BaseTool):
                 "detections": [f["properties"] for f in features],
                 "geojson": geojson,
                 "overlays": geojson,
-                "analysis_objects": analysis_objects,
+                "analysis_objects": [],
                 "overlay_path": overlay_path,
                 "summary": summary,
                 "elapsed_seconds": res.get("elapsed_seconds", 0.0),
@@ -139,9 +114,8 @@ class BITChangeDetectionTool(BaseTool):
             stats = result["statistics"]
             pct = stats.get("change_percentage", 0.0)
             regions = stats.get("region_count", 0)
-            area = stats.get("changed_area_m2", 0.0)
             return (
-                f"BIT LEVIR ONNX analyzed bi-temporal optical rasters and identified {pct:.2f}% "
-                f"change ({area} m²) across {regions} polygon cluster(s)."
+                f"BIT LEVIR ONNX analyzed the image pair and found {stats.get('changed_pixels', 0)} "
+                f"changed pixels ({pct:.2f}%) across {regions} mapped region(s)."
             )
         return "BIT change detection did not return verified statistics."

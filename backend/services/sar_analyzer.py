@@ -36,10 +36,14 @@ def compute_sar_scene_statistics(tif_path: str | Path) -> dict[str, Any]:
 
     with rasterio.open(path) as src:
         arr = src.read()
-        crs_str = src.crs.to_string() if src.crs else "EPSG:4326"
-        bounds = list(src.bounds)
-        transform = list(src.transform)
+        has_georef = src.crs is not None and not getattr(src.transform, "is_identity", False)
+        crs_str = src.crs.to_string() if has_georef else None
+        bounds = list(src.bounds) if has_georef else None
+        transform = list(src.transform) if has_georef else None
         width, height = src.width, src.height
+
+    if arr.shape[0] < 2:
+        raise ValueError("SAR backscatter statistics require both VV and VH bands.")
 
     total_pixels = width * height
     if total_pixels == 0:
@@ -84,8 +88,9 @@ def compute_sar_scene_statistics(tif_path: str | Path) -> dict[str, Any]:
     other_pct = round(max(0.0, 100.0 - (water_pct + urban_pct + veg_pct)), 1)
 
     # Centroid
-    cx = (bounds[0] + bounds[2]) / 2.0
-    cy = (bounds[1] + bounds[3]) / 2.0
+    centroid = None
+    if bounds:
+        centroid = [round((bounds[0] + bounds[2]) / 2.0, 6), round((bounds[1] + bounds[3]) / 2.0, 6)]
 
     return {
         "urban_percent": urban_pct,
@@ -105,7 +110,7 @@ def compute_sar_scene_statistics(tif_path: str | Path) -> dict[str, Any]:
         "height": height,
         "crs": crs_str,
         "bounds": bounds,
-        "centroid": [round(cx, 6), round(cy, 6)],
+        "centroid": centroid,
         "transform": transform,
     }
 

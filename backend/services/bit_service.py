@@ -17,6 +17,7 @@ from typing import Any, Mapping
 import numpy as np
 from PIL import Image
 import rasterio
+from rasterio.crs import CRS
 from rasterio.transform import Affine
 from rasterio.warp import reproject, Resampling, transform_geom
 import rasterio.features
@@ -346,38 +347,58 @@ class BITService:
         unchanged_pixels = total_pixels - changed_pixels
         change_percentage = (changed_pixels / total_pixels * 100.0) if total_pixels > 0 else 0.0
 
-        is_wgs84 = crs_str is None or "4326" in str(crs_str) or "WGS84" in str(crs_str).upper()
-        if transform and not getattr(transform, "is_identity", False):
-            if is_wgs84:
-                # 1 degree in Gujarat / India (lat ~22.8) is ~102,600m lon and ~110,750m lat
-                deg_lon_m = 102600.0
-                deg_lat_m = 110750.0
-                px_m_x = abs(transform.a) * deg_lon_m
-                px_m_y = abs(transform.e) * deg_lat_m
-                pixel_area_m2 = px_m_x * px_m_y
+        has_georef = bool(crs_str and transform is not None and not getattr(transform, "is_identity", False))
+        is_geographic = False
+        pixel_area_m2 = None
+        changed_area_m2 = None
+        if has_georef:
+            raster_crs = CRS.from_user_input(crs_str)
+            is_geographic = raster_crs.is_geographic
+            if is_geographic:
+                try:
+                    from pyproj import Geod
+                except ImportError:
+                    pass
+                else:
+                    geod = Geod(ellps="WGS84")
+                    area_total = 0.0
+                    for row in range(cleaned_mask.shape[0]):
+                        row_changed = int(np.count_nonzero(cleaned_mask[row]))
+                        if not row_changed:
+                            continue
+                        corners = [transform * point for point in ((0, row), (1, row), (1, row + 1), (0, row + 1))]
+                        row_area, _ = geod.polygon_area_perimeter(
+                            [point[0] for point in corners], [point[1] for point in corners]
+                        )
+                        area_total += abs(row_area) * row_changed
+                    pixel_area_m2 = area_total / changed_pixels if changed_pixels else 0.0
+                    changed_area_m2 = area_total
             else:
-                pixel_area_m2 = abs(transform.a) * abs(transform.e)
-        else:
-            pixel_area_m2 = 0.65 * 0.65  # Cartosat-2S ~0.65m GSD
+                unit_factor = raster_crs.axis_info[0].unit_conversion_factor or 1.0
+                pixel_area_m2 = abs(transform.a * transform.e - transform.b * transform.d) * unit_factor**2
+                changed_area_m2 = changed_pixels * pixel_area_m2
 
-        changed_area_m2 = float(changed_pixels * pixel_area_m2)
-        changed_area_km2 = float(changed_area_m2 / 1e6)
-
-        stats = {
+        stats: dict[str, Any] = {
             "total_pixels": total_pixels,
             "changed_pixels": changed_pixels,
             "unchanged_pixels": unchanged_pixels,
             "change_percentage": round(change_percentage, 2),
-            "changed_area_m2": round(changed_area_m2, 1),
-            "changed_area_km2": round(changed_area_km2, 4),
-            "pixel_resolution_m": round((pixel_area_m2 ** 0.5), 2),
-            "crs": crs_str or "EPSG:4326",
         }
+        if has_georef and changed_area_m2 is not None and pixel_area_m2 is not None:
+            stats.update({
+                "changed_area_m2": round(changed_area_m2, 1),
+                "changed_area_km2": round(changed_area_m2 / 1e6, 6),
+                "pixel_resolution_m": round(pixel_area_m2 ** 0.5, 3),
+                "crs": crs_str,
+            })
+        elif has_georef and is_geographic:
+            stats["area_status"] = "unavailable"
+            stats["area_reason"] = "Geographic area calculation requires pyproj, which is not installed."
 
         # Vectorize change mask to GeoJSON polygons
         geojson_features: list[dict[str, Any]] = []
-        if changed_pixels > 0:
-            eff_transform = transform if transform is not None else Affine.identity()
+        if changed_pixels > 0 and has_georef:
+            eff_transform = transform
             shapes_gen = rasterio.features.shapes(
                 cleaned_mask.astype(np.int16),
                 mask=(cleaned_mask > 0),
@@ -388,12 +409,12 @@ class BITService:
             for geom_dict, val in shapes_gen:
                 if int(val) == 1:
                     poly_geom = shape(geom_dict)
-                    min_area_thresh = min_region_pixels * (abs(transform.a * transform.e) if transform else 1)
+                    min_area_thresh = min_region_pixels * abs(transform.a * transform.e - transform.b * transform.d)
                     if poly_geom.area < min_area_thresh:
                         continue
                     # Simplify slightly to remove 1px stepping artifacts
                     try:
-                        tol = 0.00002 if is_wgs84 else 1.5
+                        tol = 0.00002 if is_geographic else 1.5
                         poly_geom = poly_geom.simplify(tol, preserve_topology=True)
                     except Exception as exc:
                         logging.warning(
@@ -427,12 +448,6 @@ class BITService:
                     centroid = [round(poly_geom.centroid.x, 6), round(poly_geom.centroid.y, 6)]
                     bounds = [round(c, 6) for c in poly_geom.bounds]
 
-                if is_wgs84:
-                    cluster_area_m2 = poly_geom.area * 102600.0 * 110750.0
-                else:
-                    cluster_area_m2 = poly_geom.area
-
-                area_val = round(cluster_area_m2, 1)
                 feature = {
                     "type": "Feature",
                     "geometry": final_geom,
@@ -442,9 +457,7 @@ class BITService:
                         "class": "change",
                         "feature_type": "optical_change_detection",
                         "model": "BIT-LEVIR",
-                        "label": f"Port Expansion & Built Alteration #{i} (~{area_val:,.0f} m²)",
-                        "confidence": 0.94,
-                        "area_m2": area_val,
+                        "label": f"Detected change region #{i}",
                         "centroid": centroid,
                         "bbox": bounds,
                         "fill": "#ff3838",
@@ -499,13 +512,6 @@ class BITService:
             from rasterio.transform import from_bounds
             transform = from_bounds(bounds[0], bounds[1], bounds[2], bounds[3], w, h)
             crs_str = "EPSG:4326"
-        elif transform is None or transform.is_identity:
-            pre_str = str(pre_source).lower()
-            if "port" in pre_str or "coastal" in pre_str or "cartosat2s" in pre_str:
-                from rasterio.transform import from_bounds
-                coastal_bounds = [69.684, 22.802, 69.796, 22.894]
-                transform = from_bounds(coastal_bounds[0], coastal_bounds[1], coastal_bounds[2], coastal_bounds[3], w, h)
-                crs_str = "EPSG:4326"
 
         # Inference
         mask = self.infer_large_scene(pre_arr, post_arr)
@@ -528,9 +534,11 @@ class BITService:
         pct = stats["change_percentage"]
         regions = stats["region_count"]
         summary = (
-            f"BIT change detection identified {pct:.2f}% surface alteration "
-            f"({stats['changed_area_m2']} m²) concentrated across {regions} localized region(s)."
+            f"BIT change detection found {stats['changed_pixels']} changed pixels "
+            f"({pct:.2f}% of {stats['total_pixels']} pixels) across {regions} mapped region(s)."
         )
+        if "changed_area_m2" in stats:
+            summary += f" Estimated changed area: {stats['changed_area_m2']} m²."
 
         geojson_coll = {
             "type": "FeatureCollection",
