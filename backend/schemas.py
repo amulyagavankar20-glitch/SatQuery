@@ -448,7 +448,7 @@ class AnalysisObject(BaseModel):
     """
     object_id: str = Field(..., description="Unique identifier for the detected/segmented object")
     target: str = Field(..., description="Semantic target class or object name")
-    modality: str = Field(..., description="Sensor modality: OPTICAL, SAR, or MULTIMODAL")
+    modality: str | None = Field(None, description="Sensor modality: OPTICAL, SAR, or MULTIMODAL")
     sensor: str | None = Field(None, description="Source satellite sensor (e.g. Sentinel-2, Sentinel-1)")
     scene_id: str | None = Field(None, description="Associated scene identifier")
     asset_id: str | None = Field(None, description="Associated raster asset identifier")
@@ -457,8 +457,8 @@ class AnalysisObject(BaseModel):
     bbox: list[float] | None = Field(None, description="Bounding box [min_lon, min_lat, max_lon, max_lat] in WGS84")
     centroid: list[float] | None = Field(None, description="Center coordinate [lon, lat] in WGS84")
     label: str = Field(..., description="Human-readable label / class name")
-    confidence: float = Field(..., ge=0.0, le=1.0, description="Model prediction confidence score")
-    source_model: str = Field(..., description="Name of the specialist model producing the object")
+    confidence: float | None = Field(None, ge=0.0, le=1.0, description="Model prediction confidence score")
+    source_model: str | None = Field(None, description="Name of the specialist model producing the object")
     provenance: dict[str, Any] = Field(default_factory=dict, description="Detailed trace and metadata provenance")
     area_m2: float | None = Field(None, description="Calculated area in square meters")
     properties: dict[str, Any] = Field(default_factory=dict, description="Additional domain or detection properties")
@@ -476,7 +476,7 @@ class JobAnswer(BaseModel):
 
 class JobAssetView(BaseModel):
     filename: str
-    modality: str
+    modality: str | None = None
     sensor: str | None = None
     bounds_wgs84: list[float] | None = None
     preview_url: str | None = None

@@ -92,6 +92,7 @@ class EOYOLOSpecialist:
         self.weights_path = Path(weights_path) if weights_path else Path("weights/specialists/eo_yolo_rs.pt")
         self.classes = EO_YOLO_CLASSES
         self.model = None
+        self.loaded_weights_path: Path | None = None
         self._load_model_if_available()
 
     @classmethod
@@ -106,6 +107,7 @@ class EOYOLOSpecialist:
             from ultralytics import YOLO
             if self.weights_path.is_file():
                 self.model = YOLO(str(self.weights_path))
+                self.loaded_weights_path = self.weights_path
                 logging.info(f"[EO YOLO] Loaded specialized checkpoint from {self.weights_path}")
             else:
                 for candidate in [
@@ -116,6 +118,7 @@ class EOYOLOSpecialist:
                 ]:
                     if candidate.is_file():
                         self.model = YOLO(str(candidate))
+                        self.loaded_weights_path = candidate
                         logging.info(f"[EO YOLO] Loaded YOLO checkpoint from {candidate}")
                         break
         except Exception as exc:
@@ -179,6 +182,7 @@ class EOYOLOSpecialist:
         bounds: list[float] | None = None,
         scene_id: str | None = None,
         asset_id: str | None = None,
+        sensor: str | None = None,
     ) -> list[AnalysisObject]:
         """
         Executes EO remote sensing object detection on an optical GeoTIFF / image.
@@ -222,20 +226,6 @@ class EOYOLOSpecialist:
                         bounds_wgs84 = list(transform_bounds(crs, "EPSG:4326", src.bounds.left, src.bounds.bottom, src.bounds.right, src.bounds.top))
                     except Exception as exc:
                         logging.warning("[YOLO] Polygon shape construction failed: %s", exc)
-                
-                if bounds_wgs84 is None and "aoi_" in rpath.name.lower():
-                    import re
-                    m = re.search(r"aoi_([0-9\.\-]+)_([0-9\.\-]+)", rpath.name.lower())
-                    if m:
-                        try:
-                            w_val = float(m.group(1))
-                            s_val = float(m.group(2))
-                            from rasterio.transform import from_bounds
-                            bounds_wgs84 = [w_val, s_val, w_val + 0.05, s_val + 0.05]
-                            transform = from_bounds(bounds_wgs84[0], bounds_wgs84[1], bounds_wgs84[2], bounds_wgs84[3], width, height)
-                            crs = "EPSG:4326"
-                        except Exception as exc:
-                            logging.warning("[YOLO] Polygon simplification failed: %s", exc)
                 
                 band_count = src.count
                 if band_count >= 3:
@@ -294,13 +284,13 @@ class EOYOLOSpecialist:
                                     object_id=f"obj_yolo_{uuid.uuid4().hex[:8]}",
                                     target=name,
                                     modality="OPTICAL",
-                                    sensor="Cartosat-2S" if "cartosat" in rpath.name.lower() else "Sentinel-2",
+                                    sensor=sensor,
                                     scene_id=scene_id,
                                     asset_id=asset_id,
                                     geometry=wgs_geom,
                                     label=f"{name.replace('_', ' ').title()} #{idx}",
                                     confidence=conf,
-                                    source_model=str(getattr(self.model, "model_name", "Ultralytics detector")),
+                                    source_model=str(self.loaded_weights_path or getattr(self.model, "model_name", "Ultralytics detector")),
                                     provenance={"algorithm": "Ultralytics", "task": "object_detection"},
                                     scene_bounds_wgs84=bounds_wgs84,
                                     properties={"class_name": name, "detection_type": "bounding_box"},
@@ -315,92 +305,3 @@ class EOYOLOSpecialist:
             raise
 
         return objects
-
-    def _extract_spatial_object(
-        self,
-        mask: np.ndarray,
-        class_name: str,
-        label: str,
-        confidence: float,
-        transform: Any,
-        crs: Any,
-        bounds_wgs84: list[float] | None,
-        scene_id: str | None,
-        asset_id: str | None,
-    ) -> AnalysisObject | None:
-        """
-        Converts a 2D detection mask into a validated GeoJSON polygon AnalysisObject with exact CRS transformation.
-        """
-        from rasterio.features import shapes
-        from rasterio.warp import transform_geom
-        from shapely.geometry import shape, mapping
-        from shapely.ops import unary_union
-
-        # Clean noise with morphological opening and closing
-        try:
-            from scipy.ndimage import binary_closing, binary_opening
-            cleaned = binary_opening(mask > 0, structure=np.ones((3, 3)))
-            cleaned = binary_closing(cleaned, structure=np.ones((5, 5))).astype(np.uint8)
-        except Exception:
-            cleaned = (mask > 0).astype(np.uint8)
-
-        generator = shapes(cleaned, mask=cleaned > 0, transform=transform)
-        
-        polygons = []
-        for geom_geojson, val in generator:
-            if val == 1:
-                try:
-                    s_geom = shape(geom_geojson)
-                    if not s_geom.is_empty and s_geom.is_valid and s_geom.area > 0:
-                        polygons.append(s_geom)
-                except Exception as exc:
-                    logging.warning("[YOLO] Polygon shape construction failed: %s", exc)
-        
-        if not polygons:
-            return None
-        
-        combined = unary_union(polygons)
-        if combined.is_empty:
-            return None
-
-        try:
-            tol = 0.00005 if (crs and "4326" in str(crs)) else 2.0
-            combined = combined.simplify(tol, preserve_topology=True)
-        except Exception as exc:
-            logging.warning("[YOLO] Combined polygon simplification failed: %s", exc)
-
-        raw_geom = mapping(combined)
-
-        src_crs = crs or "EPSG:4326"
-        if str(src_crs).upper() not in ("EPSG:4326", "WGS84", "OGC:CRS84"):
-            try:
-                wgs_geom = transform_geom(src_crs, "EPSG:4326", raw_geom)
-            except Exception:
-                wgs_geom = raw_geom
-        else:
-            wgs_geom = raw_geom
-
-        color = "#00f0ff" if class_name == "water_body" else ("#ff4757" if "building" in class_name or "built" in class_name else "#2ed573")
-
-        return validate_and_build_analysis_object(
-            object_id=f"obj_yolo_{uuid.uuid4().hex[:8]}",
-            target=class_name,
-            modality="OPTICAL",
-            sensor="Cartosat-2S" if bounds_wgs84 and bounds_wgs84[0] > 70 else "Sentinel-2",
-            scene_id=scene_id,
-            asset_id=asset_id,
-            geometry=wgs_geom,
-            label=label,
-            confidence=confidence,
-            source_model="Ultralytics-EO-YOLO",
-            provenance={"algorithm": "EO-YOLO-RemoteSensing", "type": "instance_grounding"},
-            scene_bounds_wgs84=bounds_wgs84,
-            properties={
-                "class_name": class_name,
-                "kind": "grounding",
-                "detection_type": "instance_grounding",
-                "fill": color,
-                "stroke": color,
-                "color": color,
-            },
-        )

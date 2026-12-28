@@ -258,7 +258,7 @@ def _session_asset_views(session: SessionContext, job_id: str) -> list[JobAssetV
         views.append(
             JobAssetView(
                 filename=str(raw.get("filename") or f"scene_{idx+1}.tif"),
-                modality=str(raw.get("modality") or "OPTICAL"),
+                modality=str(raw["modality"]) if raw.get("modality") else None,
                 sensor=raw.get("sensor"),
                 bounds_wgs84=[float(x) for x in bounds] if bounds and len(bounds) == 4 else None,
                 preview_url=f"/jobs/{job_id}/artifacts/assets/{idx}",
@@ -412,7 +412,7 @@ def build_job_view_from_session(session: SessionContext) -> JobView:
         )
     if resolve_overlay_path(job_id) is not None:
         overlays.append(
-            JobOverlay(type="GROUNDING", geojson_url=export_url(job_id, "geojson"), confidence=0.88)
+            JobOverlay(type="GROUNDING", geojson_url=export_url(job_id, "geojson"))
         )
     traces = [
         JobTraceView(
@@ -503,13 +503,18 @@ def build_job_view_from_db(job_id: str) -> JobView | None:
             )
         if resolve_overlay_path(str(job.id)) is not None:
             overlays.append(
-                JobOverlay(type="CHANGE_OVERLAY", geojson_url=export_url(str(job.id), "geojson"), confidence=0.94)
+                JobOverlay(type="CHANGE_OVERLAY", geojson_url=export_url(str(job.id), "geojson"))
             )
         spatial_features = (
             db.execute(select(SpatialFeature).where(SpatialFeature.job_id == job.id))
             .scalars()
             .all()
         )
+        asset_ids = [feature.asset_id for feature in spatial_features if feature.asset_id is not None]
+        asset_by_id = {
+            str(asset.id): asset
+            for asset in db.execute(select(Asset).where(Asset.id.in_(asset_ids))).scalars().all()
+        } if asset_ids else {}
         analysis_objects: list[dict[str, Any]] = []
         for index, feature in enumerate(spatial_features, start=1):
             geometry = None
@@ -525,19 +530,20 @@ def build_job_view_from_db(job_id: str) -> JobView | None:
                 except Exception as exc:
                     logging.warning("Failed to serialize spatial feature %s: %s", feature.id, exc)
             properties = feature.properties or {}
+            source_asset = asset_by_id.get(str(feature.asset_id)) if feature.asset_id else None
             analysis_objects.append({
                 "object_id": f"obj_change_{index}",
                 "target": str(feature.class_label or "change"),
-                "modality": "OPTICAL",
-                "sensor": "Sentinel-2",
+                "modality": properties.get("modality") or (source_asset.modality if source_asset else None),
+                "sensor": properties.get("sensor") or (source_asset.sensor if source_asset else None),
                 "scene_id": str(job.id),
                 "asset_id": str(feature.asset_id) if feature.asset_id else None,
                 "geometry": geometry,
                 "bbox": bbox,
                 "centroid": centroid,
                 "label": str(properties.get("label") or f"Temporal Change Feature #{index}"),
-                "confidence": float(feature.confidence if feature.confidence is not None else 0.94),
-                "source_model": str(properties.get("model") or "BIT-LEVIR-ONNX"),
+                "confidence": float(feature.confidence) if feature.confidence is not None else None,
+                "source_model": str(properties["model"]) if properties.get("model") else None,
                 "provenance": {"tool": "bit_cd", "persisted_feature_id": str(feature.id)},
                 "area_m2": float(feature.area_m2) if feature.area_m2 is not None else None,
                 "properties": properties,
@@ -623,16 +629,18 @@ def footprint_geojson(job_id: str) -> dict[str, Any] | None:
                     geo_box = det.get("bbox_wgs84") or det.get("bbox")
                     if geo_box and len(geo_box) == 4 and not isinstance(det.get("centroid"), list):
                         d_minx, d_miny, d_maxx, d_maxy = geo_box
+                        feature_properties = {
+                            "feature_type": "DETECTION",
+                            "kind": det.get("kind", "grounding"),
+                            "label": det.get("type") or det.get("label", "structure"),
+                            "id": det.get("id"),
+                            "image_position": det.get("image_position"),
+                        }
+                        if det.get("confidence") is not None:
+                            feature_properties["confidence"] = det["confidence"]
                         features.append({
                             "type": "Feature",
-                            "properties": {
-                                "feature_type": "DETECTION",
-                                "kind": det.get("kind", "grounding"),
-                                "label": det.get("type") or det.get("label", "structure"),
-                                "id": det.get("id"),
-                                "confidence": det.get("confidence", 0.88),
-                                "image_position": det.get("image_position"),
-                            },
+                            "properties": feature_properties,
                             "geometry": {
                                 "type": "Polygon",
                                 "coordinates": [[

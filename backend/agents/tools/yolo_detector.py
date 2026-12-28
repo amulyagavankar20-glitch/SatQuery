@@ -57,6 +57,7 @@ class YOLODetectorTool(BaseTool):
             bounds=bounds,
             scene_id=scene_id,
             asset_id=asset_id,
+            sensor=params.get("sensor"),
         )
 
         return {
