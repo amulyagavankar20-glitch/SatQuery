@@ -915,7 +915,7 @@ def report_generator(state: GraphState) -> dict[str, Any]:
             specialist_results=successful_results,
             scene_statistics=scene_stats,
             detections=detections,
-            image_refs=_raw_raster_refs(state) or _image_refs(state),
+            image_refs=[],
             input_class=input_class_val,
         )
         recovery_note = state.get("modality_recovery_note")
