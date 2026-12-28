@@ -190,13 +190,15 @@ class BasePreprocessor:
         bounds = [left, bottom, right, top]
 
         # WGS84 bounding box
-        bounds_wgs84 = bounds
-        try:
-            crs_obj = CRS.from_string(crs) if crs else CRS.from_string("EPSG:4326")
-            if not crs_obj.is_geographic:
-                bounds_wgs84 = list(transform_bounds(crs_obj, "EPSG:4326", left, bottom, right, top))
-        except Exception:
-            pass
+        bounds_wgs84 = None
+        if crs != "PIXEL":
+            bounds_wgs84 = bounds
+            try:
+                crs_obj = CRS.from_string(crs) if crs else CRS.from_string("EPSG:4326")
+                if not crs_obj.is_geographic:
+                    bounds_wgs84 = list(transform_bounds(crs_obj, "EPSG:4326", left, bottom, right, top))
+            except Exception:
+                pass
 
         bbox_wkt = box(left, bottom, right, top).wkt
 

@@ -88,8 +88,6 @@ class BitemporalPreprocessor(BasePreprocessor):
 
         try:
             # Inspect T1 and T2
-            from backend.services.geospatial import _infer_fallback_bounds
-
             with rasterio.open(path1) as src1, rasterio.open(path2) as src2:
                 has_georef_1 = src1.crs is not None and not getattr(src1.transform, "is_identity", False)
                 has_georef_2 = src2.crs is not None and not getattr(src2.transform, "is_identity", False)
@@ -156,13 +154,18 @@ class BitemporalPreprocessor(BasePreprocessor):
                     )
                 else:
                     # Unreferenced demo or presentation TIFF pair: align pixel arrays directly
-                    fb = a1.get("bounds_wgs84") or a2.get("bounds_wgs84") or _infer_fallback_bounds(path1.name)
                     grid_w = src1.width
                     grid_h = src1.height
-                    left, bottom, right, top = fb[0], fb[1], fb[2], fb[3]
+                    supplied_bounds = a1.get("bounds_wgs84") or a2.get("bounds_wgs84")
+                    if supplied_bounds:
+                        left, bottom, right, top = supplied_bounds
+                        inter_bounds = list(supplied_bounds)
+                        crs1 = "EPSG:4326"
+                    else:
+                        left, bottom, right, top = 0.0, 0.0, float(grid_w), float(grid_h)
+                        inter_bounds = None
+                        crs1 = "PIXEL"
                     grid_transform = from_bounds(left, bottom, right, top, grid_w, grid_h)
-                    crs1 = "EPSG:4326"
-
                     aligned_t1_tif = proc_t1_dir / f"aligned_t1_{path1.stem}.tif"
                     aligned_t2_tif = proc_t2_dir / f"aligned_t2_{path2.stem}.tif"
 
@@ -177,16 +180,18 @@ class BitemporalPreprocessor(BasePreprocessor):
                             chans.append(np.array(im))
                         d2 = np.stack(chans, axis=0)
 
-                    with rasterio.open(
-                        aligned_t1_tif, "w", driver="GTiff", height=grid_h, width=grid_w,
-                        count=d1.shape[0], dtype=d1.dtype, crs=crs1, transform=grid_transform
-                    ) as dst1:
+                    write_grid = {
+                        "driver": "GTiff", "height": grid_h, "width": grid_w,
+                        "count": d1.shape[0], "dtype": d1.dtype, "transform": grid_transform,
+                    }
+                    if crs1 != "PIXEL":
+                        write_grid["crs"] = crs1
+                    with rasterio.open(aligned_t1_tif, "w", **write_grid) as dst1:
                         dst1.write(d1)
 
-                    with rasterio.open(
-                        aligned_t2_tif, "w", driver="GTiff", height=grid_h, width=grid_w,
-                        count=d2.shape[0], dtype=d2.dtype, crs=crs1, transform=grid_transform
-                    ) as dst2:
+                    write_grid["count"] = d2.shape[0]
+                    write_grid["dtype"] = d2.dtype
+                    with rasterio.open(aligned_t2_tif, "w", **write_grid) as dst2:
                         dst2.write(d2)
 
             steps.append("consistent_radiometric_normalization")
