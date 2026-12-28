@@ -187,14 +187,18 @@ class EOYOLOSpecialist:
         """
         rpath = Path(raster_path)
         if not rpath.is_file():
-            logging.warning(f"[EO YOLO] File not found: {rpath}")
-            return []
+            raise FileNotFoundError(f"EO object detection input file not found: {rpath}")
 
         # Enforce modality safety (§2, §3, §5, §11)
         modality_upper = str(modality or "OPTICAL").upper()
         if "SAR" in modality_upper:
             raise ValueError(
                 f"[EO YOLO] Incompatible modality: EO YOLO detector is trained for optical/multispectral imagery only and cannot run on SAR ({modality_upper})."
+            )
+
+        if self.model is None:
+            raise RuntimeError(
+                "EO object detection is unavailable: Ultralytics is not installed or no detector weights were found."
             )
 
         objects: list[AnalysisObject] = []
@@ -244,18 +248,23 @@ class EOYOLOSpecialist:
                 norm_data = np.clip((raw_bands - p2) / (p98 - p2 + 1e-6), 0.0, 1.0)
                 rgb_uint8 = (norm_data.transpose(1, 2, 0) * 255).astype(np.uint8)
 
-                if self.model is not None:
-                    try:
-                        preds = self.model.predict(source=rgb_uint8, conf=confidence_threshold, verbose=False)
-                        if preds and len(preds) > 0 and len(preds[0].boxes) > 0:
-                            for idx, box in enumerate(preds[0].boxes, 1):
+                try:
+                    preds = self.model.predict(source=rgb_uint8, conf=confidence_threshold, verbose=False)
+                    if preds and len(preds) > 0 and len(preds[0].boxes) > 0:
+                        for idx, box in enumerate(preds[0].boxes, 1):
                                 cls_id = int(box.cls[0].item())
                                 conf = float(box.conf[0].item())
                                 xyxy = box.xyxy[0].cpu().numpy()
                                 px_min, py_min, px_max, py_max = float(xyxy[0]), float(xyxy[1]), float(xyxy[2]), float(xyxy[3])
                                 
-                                name = self.classes[cls_id] if cls_id < len(self.classes) else getattr(self.model, "names", {}).get(cls_id, f"object_{cls_id}")
-                                if target_classes and name not in target_classes and "building" not in target_classes:
+                                model_names = getattr(self.model, "names", {})
+                                if isinstance(model_names, dict):
+                                    name = str(model_names.get(cls_id, f"class_{cls_id}"))
+                                elif cls_id < len(model_names):
+                                    name = str(model_names[cls_id])
+                                else:
+                                    name = f"class_{cls_id}"
+                                if target_classes and name not in target_classes:
                                     continue
 
                                 x_l, y_t = transform * (px_min, py_min)
@@ -291,72 +300,19 @@ class EOYOLOSpecialist:
                                     geometry=wgs_geom,
                                     label=f"{name.replace('_', ' ').title()} #{idx}",
                                     confidence=conf,
-                                    source_model="Ultralytics-EO-YOLO",
-                                    provenance={"algorithm": "Ultralytics-YOLO", "task": "object_detection"},
+                                    source_model=str(getattr(self.model, "model_name", "Ultralytics detector")),
+                                    provenance={"algorithm": "Ultralytics", "task": "object_detection"},
                                     scene_bounds_wgs84=bounds_wgs84,
                                     properties={"class_name": name, "detection_type": "bounding_box"},
                                 )
                                 if obj:
                                     objects.append(obj)
-                    except Exception as exc:
-                        logging.warning(f"[EO YOLO] Ultralytics predict error ({exc}), applying spectral clustering")
-
-                if not objects:
-                    brightness = np.mean(norm_data, axis=0)
-                    
-                    # 1. Detect Water Bodies (Blue/Green dominance + low brightness)
-                    water_mask = (norm_data[2] >= norm_data[0] - 0.05) & (brightness < 0.35)
-                    if np.sum(water_mask) > 50 and (target_classes is None or "water_body" in target_classes):
-                        obj = self._extract_spatial_object(
-                            mask=water_mask,
-                            class_name="water_body",
-                            label="Water Body Region",
-                            confidence=0.88,
-                            transform=transform,
-                            crs=crs,
-                            bounds_wgs84=bounds_wgs84,
-                            scene_id=scene_id,
-                            asset_id=asset_id,
-                        )
-                        if obj:
-                            objects.append(obj)
-
-                    # 2. Detect Built Structures / Buildings (High reflectance / distinct contrast)
-                    urban_mask = (brightness > 0.42) & (np.abs(norm_data[0] - norm_data[1]) < 0.15) & (~water_mask)
-                    if np.sum(urban_mask) > 30 and (target_classes is None or "building" in target_classes or "built_structure" in target_classes or "structure" in (target_classes or [])):
-                        obj = self._extract_spatial_object(
-                            mask=urban_mask,
-                            class_name="building",
-                            label="Built Structure / Building Cluster",
-                            confidence=0.84,
-                            transform=transform,
-                            crs=crs,
-                            bounds_wgs84=bounds_wgs84,
-                            scene_id=scene_id,
-                            asset_id=asset_id,
-                        )
-                        if obj:
-                            objects.append(obj)
-
-                    # 3. Detect Agricultural Plots / Vegetated Parcels (Green peak)
-                    veg_mask = (norm_data[1] > norm_data[0] + 0.02) & (norm_data[1] >= norm_data[2]) & (~water_mask)
-                    if np.sum(veg_mask) > 50 and (target_classes is None or "vegetation" in target_classes or "crop" in target_classes or "agricultural_field" in target_classes):
-                        obj = self._extract_spatial_object(
-                            mask=veg_mask,
-                            class_name="agricultural_field",
-                            label="Agricultural / Vegetated Parcel",
-                            confidence=0.86,
-                            transform=transform,
-                            crs=crs,
-                            bounds_wgs84=bounds_wgs84,
-                            scene_id=scene_id,
-                            asset_id=asset_id,
-                        )
-                        if obj:
-                            objects.append(obj)
+                except Exception as exc:
+                    raise RuntimeError(f"EO detector inference failed: {exc}") from exc
 
         except Exception as exc:
             logging.error(f"[EO YOLO] Error during inference on {rpath}: {exc}", exc_info=True)
+            raise
 
         return objects
 

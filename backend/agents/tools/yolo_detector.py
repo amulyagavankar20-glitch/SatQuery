@@ -62,7 +62,7 @@ class YOLODetectorTool(BaseTool):
         return {
             "objects": [obj.model_dump() for obj in objects],
             "count": len(objects),
-            "source_model": "EO-YOLO-RemoteSensing",
+            "source_model": objects[0].source_model if objects else None,
         }
 
     def postprocess(self, raw_output: Any) -> Any:
@@ -77,7 +77,8 @@ class YOLODetectorTool(BaseTool):
         payload = result.result
         if isinstance(payload, dict) and result.status == "success":
             objects = payload.get("objects") or []
-            conf = max([float(o.get("confidence", 0.0)) for o in objects], default=0.85) if objects else 0.85
+            confidences = [float(o["confidence"]) for o in objects if o.get("confidence") is not None]
+            conf = max(confidences) if confidences else None
             features = []
             for i, o in enumerate(objects, 1):
                 geom = o.get("geometry")
@@ -90,7 +91,7 @@ class YOLODetectorTool(BaseTool):
                             "kind": "grounding",
                             "class": o.get("target", "object"),
                             "label": o.get("label", f"Object #{i}"),
-                            "confidence": float(o.get("confidence", 0.85)),
+                            "confidence": o.get("confidence"),
                             "fill": "#ff4757",
                             "stroke": "#ff6b81",
                         },

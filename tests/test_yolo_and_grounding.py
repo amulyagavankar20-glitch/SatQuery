@@ -144,7 +144,7 @@ def test_eo_yolo_modality_safety():
 
 
 def test_eo_yolo_detector_tool_execution():
-    """Verify YOLODetectorTool executes and returns structured results."""
+    """Verify unavailable EO detector and missing source are reported as failures."""
     tool = YOLODetectorTool()
     
     # 1. Validation check on missing image refs
@@ -158,8 +158,17 @@ def test_eo_yolo_detector_tool_execution():
     # 3. Execution via run_tool
     res = run_tool("yolo_detector", {"image_refs": ["non_existent.tif"], "modality": "OPTICAL"})
     assert res.tool_id == "yolo_detector"
-    assert res.status == "success"
-    assert res.result.get("count") == 0
+    assert res.status == "error"
+    assert "not found" in res.explanation.lower()
+
+
+def test_noise_image_does_not_get_handmade_yolo_labels(monkeypatch):
+    """Without a real detector, image content never produces guessed YOLO classes."""
+    image = Path("data/fixtures/synthetic_optical_demo.tif").resolve()
+    specialist = EOYOLOSpecialist(weights_path=Path("missing-eo-yolo-weights.pt"))
+    monkeypatch.setattr(specialist, "model", None)
+    with pytest.raises(RuntimeError, match="unavailable"):
+        specialist.detect(image)
 
 
 def test_tool_selector_capability_matrix():
