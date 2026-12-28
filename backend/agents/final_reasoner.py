@@ -15,6 +15,7 @@ Strict Anti-Hallucination & Grounding Principles:
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,50 @@ from backend.services.vlm import (
 )
 from backend.services.sar_analyzer import format_rich_sar_answer
 from backend.logger import logging
+
+
+_COUNT_CLAIM = re.compile(
+    r"\b(?P<count>\d{1,7})\s+(?P<object>ships?|vessels?|boats?|vehicles?|cars?|trucks?|aircraft|"
+    r"buildings?|bridges?|airplanes?|planes?)\b",
+    re.IGNORECASE,
+)
+_OBJECT_ALIASES = {
+    "ship": ("ship", "vessel", "boat"),
+    "vehicle": ("vehicle", "car", "truck"),
+    "aircraft": ("aircraft", "airplane", "plane"),
+    "building": ("building",),
+    "bridge": ("bridge",),
+}
+
+
+def validate_answer_against_evidence(
+    answer: str,
+    specialist_results: list[ToolResult],
+) -> tuple[str, bool]:
+    """Withhold detector-style counts that exceed matching specialist detections."""
+    detector_objects: list[dict[str, Any]] = []
+    for result in specialist_results:
+        if result.tool_id == "yolo_detector" and result.status == "success" and isinstance(result.result, dict):
+            detector_objects.extend(obj for obj in result.result.get("objects", []) if isinstance(obj, dict))
+
+    for claim in _COUNT_CLAIM.finditer(answer):
+        count = int(claim.group("count"))
+        noun = claim.group("object").lower().rstrip("s")
+        canonical = "aircraft" if noun in {"aircraft", "aircraft"} else noun
+        canonical = {"vessel": "ship", "boat": "ship", "car": "vehicle", "truck": "vehicle", "airplane": "aircraft", "plane": "aircraft"}.get(canonical, canonical)
+        aliases = _OBJECT_ALIASES.get(canonical, (canonical,))
+        supported_count = sum(
+            1
+            for obj in detector_objects
+            if any(alias in f"{obj.get('target', '')} {obj.get('label', '')}".lower() for alias in aliases)
+        )
+        if count > supported_count:
+            return (
+                "The VLM answer was withheld because it included an object count that specialist detector evidence does not support. "
+                "No verified count is available for that claim.",
+                False,
+            )
+    return answer, True
 
 
 def _format_lat_lon(lat: float, lon: float) -> str:
@@ -514,7 +559,8 @@ Response Guidelines:
                     system_prompt=system_prompt,
                     temperature=0.1,
                 )
-            return answer, "vlm"
+            validated_answer, verified = validate_answer_against_evidence(answer, specialist_results)
+            return validated_answer, "vlm" if verified else "vlm_unverified_claim_rejected"
         except (VLMError, Exception) as exc:
             logging.warning(
                 f"[FinalReasoner] VLM reasoning unavailable ({exc}). "
@@ -567,7 +613,8 @@ Response Guidelines:
                     system_prompt=system_prompt,
                     temperature=0.1,
                 )
-            return answer, "vlm"
+            validated_answer, verified = validate_answer_against_evidence(answer, specialist_results)
+            return validated_answer, "vlm" if verified else "vlm_unverified_claim_rejected"
         except (VLMError, Exception) as exc:
             logging.warning(
                 f"[FinalReasoner] VLM reasoning unavailable ({exc}). "
