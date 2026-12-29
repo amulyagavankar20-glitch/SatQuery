@@ -1,7 +1,6 @@
 import maplibregl, { type GeoJSONSource } from "maplibre-gl";
-import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 
-import { sanitizeBounds } from "@/lib/geo";
 import { registerMapFit } from "@/lib/map-registry";
 import type { BBox, LayerId, OverlayCollection } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -23,8 +22,7 @@ type Props = {
 const EMPTY: OverlayCollection = { type: "FeatureCollection", features: [] };
 
 function imageCoords(bounds: BBox): [[number, number], [number, number], [number, number], [number, number]] {
-  const safe = sanitizeBounds(bounds);
-  const [west, south, east, north] = safe;
+  const [west, south, east, north] = bounds;
   return [
     [west, north],
     [east, north],
@@ -49,8 +47,6 @@ export function MapEvidence({
   t2Date,
   fill,
 }: Props) {
-  const [bw, bs, be, bn] = bounds;
-  const safeBounds = useMemo(() => sanitizeBounds([bw, bs, be, bn]), [bw, bs, be, bn]);
   const { evidencePulse, setAnswerFocus } = useConsole();
   const boxRef = useRef<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -66,14 +62,14 @@ export function MapEvidence({
     if (!map) return;
     map.fitBounds(
       [
-        [safeBounds[0], safeBounds[1]],
-        [safeBounds[2], safeBounds[3]],
+        [bounds[0], bounds[1]],
+        [bounds[2], bounds[3]],
       ],
       { padding: 16, maxZoom: 15, duration: 450 },
     );
   };
 
-  useEffect(() => registerMapFit(fit), [safeBounds]);
+  useEffect(() => registerMapFit(fit), [bounds]);
 
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return;
@@ -185,8 +181,8 @@ export function MapEvidence({
         ],
       },
       bounds: [
-        [safeBounds[0], safeBounds[1]],
-        [safeBounds[2], safeBounds[3]],
+        [bounds[0], bounds[1]],
+        [bounds[2], bounds[3]],
       ],
       fitBoundsOptions: { padding: 16, maxZoom: 15 },
       attributionControl: false,
@@ -239,21 +235,21 @@ export function MapEvidence({
       src?.setData(overlays ?? EMPTY);
       map.fitBounds(
         [
-          [safeBounds[0], safeBounds[1]],
-          [safeBounds[2], safeBounds[3]],
+          [bounds[0], bounds[1]],
+          [bounds[2], bounds[3]],
         ],
         { padding: 16, maxZoom: 15, duration: 0 },
       );
     };
     if (map.isStyleLoaded()) apply();
     else map.once("load", apply);
-  }, [overlays, safeBounds]);
+  }, [overlays, bounds]);
 
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
     const applyRaster = (id: string, url: string | null, op: number, isVis: boolean) => {
-      const coords = imageCoords(safeBounds);
+      const coords = imageCoords(bounds);
 
       if (!url) {
         if (map.getLayer(id)) map.removeLayer(id);
@@ -304,8 +300,8 @@ export function MapEvidence({
       applyRaster("sar", sarUrl, 0.75, layers.sar && hasSar);
       map.fitBounds(
         [
-          [safeBounds[0], safeBounds[1]],
-          [safeBounds[2], safeBounds[3]],
+          [bounds[0], bounds[1]],
+          [bounds[2], bounds[3]],
         ],
         { padding: 16, maxZoom: 15, duration: 250 },
       );
@@ -313,7 +309,7 @@ export function MapEvidence({
     };
     if (map.isStyleLoaded()) apply();
     else map.once("load", apply);
-  }, [opticalUrl, sarUrl, safeBounds, layers.optical, layers.sar, hasSar]);
+  }, [opticalUrl, sarUrl, bounds, layers.optical, layers.sar, hasSar]);
 
   useEffect(() => {
     const map = mapRef.current;
@@ -338,7 +334,7 @@ export function MapEvidence({
     const map = mapRef.current;
     if (!map || !wipeUrl || !ready) return;
     const update = () => {
-      const [w, s, e, n] = safeBounds;
+      const [w, s, e, n] = bounds;
       const tl = map.project([w, n]);
       const br = map.project([e, s]);
       setFrame({ left: tl.x, top: tl.y, width: Math.max(1, br.x - tl.x), height: Math.max(1, br.y - tl.y) });
@@ -352,7 +348,7 @@ export function MapEvidence({
       map.off("zoom", update);
       map.off("resize", update);
     };
-  }, [wipeUrl, safeBounds, ready]);
+  }, [wipeUrl, bounds, ready]);
 
   useEffect(() => {
     const map = mapRef.current;

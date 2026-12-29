@@ -4,12 +4,11 @@ import { Kbd } from "@/components/Kbd";
 import { downloadExport } from "@/lib/api";
 import { LAYER_LABELS } from "@/lib/constants";
 import { downloadGeoJSON, downloadSceneRasters } from "@/lib/exports";
+import { sanitizeBounds } from "@/lib/geo";
 import { fitLatestMap } from "@/lib/map-registry";
-import type { AssistantTurn, BBox, LayerId } from "@/lib/types";
+import type { AssistantTurn, LayerId } from "@/lib/types";
 import { cn } from "@/lib/utils";
 import { useConsole } from "@/state/console";
-
-const DEFAULT_BOUNDS: BBox = [72.5, 23.0, 72.7, 23.2];
 
 const MapEvidence = lazy(() => import("@/components/MapEvidence").then((m) => ({ default: m.MapEvidence })));
 
@@ -135,24 +134,35 @@ export function Viewport() {
     toast("Upload a GeoTIFF to export the raster", "bad");
   };
 
-  const sceneBounds = base.bounds ?? completed?.bounds ?? DEFAULT_BOUNDS;
+  const sceneBounds = sanitizeBounds(base.bounds ?? completed?.bounds);
 
   return (
     <div className="relative h-full min-h-0">
-      <Suspense fallback={<ViewportLoader />}>
-        <MapEvidence
-          bounds={sceneBounds}
-          opticalUrl={opticalUrl}
-          sarUrl={sarUrl}
-          wipeUrl={wipeUrl}
-          overlays={completed?.overlays}
-          layers={layers}
-          hasSar={hasSar}
-          t1Date={t1?.date}
-          t2Date={t2?.date}
-          fill
-        />
-      </Suspense>
+      {sceneBounds ? (
+        <Suspense fallback={<ViewportLoader />}>
+          <MapEvidence
+            bounds={sceneBounds}
+            opticalUrl={opticalUrl}
+            sarUrl={sarUrl}
+            wipeUrl={wipeUrl}
+            overlays={completed?.overlays}
+            layers={layers}
+            hasSar={hasSar}
+            t1Date={t1?.date}
+            t2Date={t2?.date}
+            fill
+          />
+        </Suspense>
+      ) : (
+        <div className="flex h-full flex-col items-center justify-center gap-4 px-8 text-center">
+          {(opticalUrl ?? sarUrl) && (
+            <img src={opticalUrl ?? sarUrl ?? undefined} alt="Unreferenced satellite image" className="max-h-[70%] max-w-full object-contain" />
+          )}
+          <p className="max-w-sm text-sm leading-relaxed text-mute">
+            Map location is unavailable because the imagery has no verified geographic bounds. Geographic overlays are hidden; the image remains available in pixel space.
+          </p>
+        </div>
+      )}
 
       {hasSar && completed?.jobId ? (
         <div className="absolute top-3 left-3 z-20">

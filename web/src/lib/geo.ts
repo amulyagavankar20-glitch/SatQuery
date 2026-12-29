@@ -1,19 +1,17 @@
 import type { BBox } from "./types";
 import type { DemoScene } from "./demos";
 
-export const DEFAULT_WGS84_BOUNDS: BBox = [72.5, 23.0, 72.7, 23.2];
-
-export function sanitizeBounds(raw: unknown): BBox {
-  if (!Array.isArray(raw) || raw.length !== 4) return DEFAULT_WGS84_BOUNDS;
+export function sanitizeBounds(raw: unknown): BBox | null {
+  if (!Array.isArray(raw) || raw.length !== 4) return null;
   let [w, s, e, n] = raw.map(Number);
-  if (isNaN(w) || isNaN(s) || isNaN(e) || isNaN(n)) return DEFAULT_WGS84_BOUNDS;
+  if (![w, s, e, n].every(Number.isFinite)) return null;
 
   if (w > e) [w, e] = [e, w];
   if (s > n) [s, n] = [n, s];
 
   // If projected coordinates (UTM meters), fallback to safe WGS84
   if (Math.abs(w) > 180 || Math.abs(e) > 180 || Math.abs(s) > 90 || Math.abs(n) > 90) {
-    return DEFAULT_WGS84_BOUNDS;
+    return null;
   }
 
   w = Math.max(-180, Math.min(180, w));
@@ -21,14 +19,7 @@ export function sanitizeBounds(raw: unknown): BBox {
   s = Math.max(-85.051129, Math.min(85.051129, s));
   n = Math.max(-85.051129, Math.min(85.051129, n));
 
-  if (w === e) {
-    w -= 0.05;
-    e += 0.05;
-  }
-  if (s === n) {
-    s -= 0.05;
-    n += 0.05;
-  }
+  if (w === e || s === n) return null;
 
   return [w, s, e, n];
 }
@@ -83,7 +74,7 @@ export function pointInBBox(lng: number, lat: number, bounds: BBox) {
 }
 
 export function sceneUnderPoint(demos: DemoScene[], lng: number, lat: number): DemoScene | null {
-  return demos.find((d) => pointInBBox(lng, lat, d.slots[0]!.bounds)) ?? null;
+  return demos.find((d) => pointInBBox(lng, lat, d.slots[0]!.bounds!)) ?? null;
 }
 
 export function bestSceneForBox(
@@ -93,22 +84,22 @@ export function bestSceneForBox(
 ): { demo: DemoScene; hit: BBox; coverage: number } {
   let best: { demo: DemoScene; hit: BBox; coverage: number } | null = null;
   for (const demo of demos) {
-    const hit = intersectBBox(box, demo.slots[0]!.bounds);
+    const hit = intersectBBox(box, demo.slots[0]!.bounds!);
     if (!hit) continue;
-    const coverage = bboxArea(hit) / bboxArea(demo.slots[0]!.bounds);
+    const coverage = bboxArea(hit) / bboxArea(demo.slots[0]!.bounds!);
     if (!best || bboxArea(hit) > bboxArea(best.hit)) best = { demo, hit, coverage };
   }
   if (best) return best;
 
   // If no direct intersection, pick the closest scene to the box center
-  const [bw, bs, be, bn] = sanitizeBounds(box);
+  const [bw, bs, be, bn] = box;
   const bcx = (bw + be) / 2;
   const bcy = (bs + bn) / 2;
 
   let closest = fallbackDemo ?? demos[0]!;
   let minDist = Infinity;
   for (const demo of demos) {
-    const [sw, ss, se, sn] = demo.slots[0]!.bounds;
+    const [sw, ss, se, sn] = demo.slots[0]!.bounds!;
     const scx = (sw + se) / 2;
     const scy = (ss + sn) / 2;
     const dist = (bcx - scx) ** 2 + (bcy - scy) ** 2;
@@ -132,7 +123,7 @@ function loadImage(src: string) {
 }
 
 export async function cropScenePng(demo: DemoScene, crop: BBox): Promise<File | null> {
-  const scene = demo.slots[0]!.bounds;
+  const scene = demo.slots[0]!.bounds!;
   const hit = intersectBBox(scene, crop) ?? crop;
   const img = await loadImage(demo.thumb);
   const [w, s, e, n] = scene;
@@ -173,7 +164,9 @@ export async function fetchAoiSnippet(
   bounds: BBox,
   map?: maplibregl.Map | null,
 ): Promise<{ file: File; previewUrl: string } | { file: null; previewUrl: null }> {
-  const [w, s, e, n] = sanitizeBounds(bounds);
+  const safeBounds = sanitizeBounds(bounds);
+  if (!safeBounds) return { file: null, previewUrl: null };
+  const [w, s, e, n] = safeBounds;
   const width = 640;
   const height = 640;
 

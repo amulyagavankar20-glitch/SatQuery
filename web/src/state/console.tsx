@@ -86,8 +86,6 @@ type ConsoleContextValue = {
 
 const ConsoleContext = createContext<ConsoleContextValue | null>(null);
 
-const DEFAULT_BOUNDS: BBox = [72.5, 23.0, 72.7, 23.2];
-
 function isRaster(file: File) {
   const name = file.name.toLowerCase();
   return name.endsWith(".tif") || name.endsWith(".tiff") || name.endsWith(".jpg") || name.endsWith(".jpeg") || name.endsWith(".png");
@@ -117,23 +115,23 @@ function slotFromFile(file: File, slot: "T1" | "T2", index: number, bounds?: BBo
     crs: "EPSG:4326",
     date: new Date(file.lastModified).toISOString().slice(0, 10),
     bands: mod === "SAR" ? 2 : 4,
-    bounds: bounds ?? DEFAULT_BOUNDS,
+    bounds: bounds ?? null,
     previewUrl,
     file,
   };
 }
 
 function prettyConfidence(raw?: string | null): AssistantTurn["confidence"] {
-  if (!raw) return "Medium";
+  if (!raw) return undefined;
   const u = raw.toUpperCase();
   if (u === "LOW") return "Low";
   if (u === "HIGH") return "High";
-  return "Medium";
+  return undefined;
 }
 
 function mapLiveJob(job: JobView, slots: SceneSlot[], overlays?: OverlayCollection): Omit<AssistantTurn, "id"> {
   const asset = job.assets.find((a) => a.bounds_wgs84 && a.bounds_wgs84.length === 4);
-  const bounds = (asset?.bounds_wgs84 as BBox | undefined) ?? slots[0]?.bounds ?? DEFAULT_BOUNDS;
+  const bounds = (asset?.bounds_wgs84 as BBox | undefined) ?? slots[0]?.bounds ?? null;
   const optical = job.assets.find((a) => a.modality === "OPTICAL") ?? job.assets[0];
   const sar = job.assets.find((a) => a.modality === "SAR");
   const failed = job.status === "failed" || job.status === "refused";
@@ -568,7 +566,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
                   ...s,
                   crs: asset.crs ?? s.crs,
                   bands: asset.width && asset.height ? s.bands : s.bands,
-                  bounds: s.bounds && s.bounds !== DEFAULT_BOUNDS ? s.bounds : ((asset.bounds_wgs84 as BBox | undefined) ?? s.bounds),
+                  bounds: (asset.bounds_wgs84 as BBox | undefined) ?? s.bounds,
                   filename: asset.filename ?? s.filename,
                   modality: (asset.modality as SceneSlot["modality"]) ?? s.modality,
                   sensor: asset.sensor ?? s.sensor,
@@ -601,8 +599,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
               status: "failed",
               jobId: ingest.job_id || `job-${Date.now()}`,
               answer: ingest.refusal_reason || (ingest.validation_messages?.length ? ingest.validation_messages.join(". ") : "Input validation refused by server."),
-              confidence: "Low",
-              bounds: snapshot[0]?.bounds ?? DEFAULT_BOUNDS,
+              bounds: snapshot[0]?.bounds ?? null,
               opticalUrl: snapshot.find((s) => s.modality === "OPTICAL")?.previewUrl ?? null,
               sarUrl: snapshot.find((s) => s.modality === "SAR")?.previewUrl ?? null,
               compareUrl: snapshot.find((s) => s.slot === "T2" && s.modality === "OPTICAL")?.previewUrl ?? null,
@@ -618,8 +615,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
             status: "failed",
             jobId: `err-${Date.now()}`,
             answer: `Analysis execution failed: ${errMsg}`,
-            confidence: "Low",
-            bounds: snapshot[0]?.bounds ?? DEFAULT_BOUNDS,
+            bounds: snapshot[0]?.bounds ?? null,
             opticalUrl: snapshot.find((s) => s.modality === "OPTICAL")?.previewUrl ?? null,
             sarUrl: snapshot.find((s) => s.modality === "SAR")?.previewUrl ?? null,
             compareUrl: snapshot.find((s) => s.slot === "T2" && s.modality === "OPTICAL")?.previewUrl ?? null,
@@ -641,7 +637,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
           status: "failed",
           jobId: `err-${Date.now()}`,
           answer: message,
-          bounds: snapshot[0]?.bounds ?? DEFAULT_BOUNDS,
+          bounds: snapshot[0]?.bounds ?? null,
           opticalUrl: snapshot.find((s) => s.modality === "OPTICAL")?.previewUrl ?? null,
           sarUrl: snapshot.find((s) => s.modality === "SAR")?.previewUrl ?? null,
           compareUrl: snapshot.find((s) => s.slot === "T2" && s.modality === "OPTICAL")?.previewUrl ?? null,

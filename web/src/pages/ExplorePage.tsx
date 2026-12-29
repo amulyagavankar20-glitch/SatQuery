@@ -57,20 +57,25 @@ export function ExplorePage() {
   };
 
   const sendCrop = async (box: ReturnType<typeof bboxFromCorners>) => {
-    const [w, s, e, n] = sanitizeBounds(box);
+    const safeBounds = sanitizeBounds(box);
+    if (!safeBounds) {
+      toast("A valid geographic area could not be selected", "bad");
+      return;
+    }
+    const [w, s, e, n] = safeBounds;
     setSelectMode(false);
 
     // 1. Check if the box matches one of our demo scenes
     const hitDemo = DEMOS.find((d) => {
-      const hit = intersectBBox(box, d.slots[0]!.bounds);
+      const hit = intersectBBox(box, d.slots[0]!.bounds!);
       if (!hit) return false;
       const coverage = bboxArea(hit) / bboxArea(box);
       return coverage >= 0.25;
     });
 
     if (hitDemo) {
-      const hit = intersectBBox(box, hitDemo.slots[0]!.bounds)!;
-      const coverage = bboxArea(hit) / bboxArea(hitDemo.slots[0]!.bounds);
+      const hit = intersectBBox(box, hitDemo.slots[0]!.bounds!)!;
+      const coverage = bboxArea(hit) / bboxArea(hitDemo.slots[0]!.bounds!);
       if (coverage >= 0.8) {
         openFull(hitDemo.id);
         return;
@@ -239,8 +244,8 @@ export function ExplorePage() {
           .setLngLat([(bounds[0] + bounds[2]) / 2, bounds[3]])
           .addTo(map);
       }
-      const lons = DEMOS.map((s) => s.slots[0]!.bounds[0]).concat(DEMOS.map((s) => s.slots[0]!.bounds[2]));
-      const lats = DEMOS.map((s) => s.slots[0]!.bounds[1]).concat(DEMOS.map((s) => s.slots[0]!.bounds[3]));
+      const lons = DEMOS.map((s) => s.slots[0]!.bounds![0]).concat(DEMOS.map((s) => s.slots[0]!.bounds![2]));
+      const lats = DEMOS.map((s) => s.slots[0]!.bounds![1]).concat(DEMOS.map((s) => s.slots[0]!.bounds![3]));
       const wide = (containerRef.current?.clientWidth ?? 640) >= 640;
       map.fitBounds(
         [
@@ -479,7 +484,7 @@ function SceneCard({ demo, onAsk }: { demo: DemoScene; onAsk: () => void }) {
           </li>
         ))}
       </ul>
-      <p className="mt-2 font-mono text-[10px] text-mute">{slot.bounds.map((n) => n.toFixed(3)).join(", ")}</p>
+      <p className="mt-2 font-mono text-[10px] text-mute">{slot.bounds?.map((n) => n.toFixed(3)).join(", ") ?? "No verified map bounds"}</p>
       <Button type="button" className="group mt-4 w-full transition-all duration-200 active:scale-[0.98]" onClick={onAsk}>
         Open in console
         <ArrowRight className="size-4" />
