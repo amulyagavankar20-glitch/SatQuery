@@ -7,7 +7,9 @@ import {
   type JobView,
 } from "./schema";
 
-export const API_BASE = import.meta.env.VITE_API_BASE ?? "http://127.0.0.1:8000";
+// Relative URLs use the Vite proxy in development and same-origin Nginx in prod.
+// Set VITE_API_BASE only when serving the UI and API from separate origins.
+export const API_BASE = import.meta.env.VITE_API_BASE ?? "";
 
 export function apiUrl(path: string): string {
   if (path.startsWith("http")) return path;
@@ -28,6 +30,28 @@ async function parseError(response: Response): Promise<string> {
   return `${response.status} ${response.statusText}`;
 }
 
+export async function login(email: string, password: string): Promise<void> {
+  const form = new URLSearchParams({ username: email, password });
+  const response = await fetch(apiUrl("/api/v1/auth/login"), {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: form,
+  });
+  if (!response.ok) throw new Error(await parseError(response));
+}
+
+export async function register(email: string, password: string): Promise<void> {
+  const form = new URLSearchParams({ username: email, password });
+  const response = await fetch(apiUrl("/api/v1/auth/register"), {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: form,
+  });
+  if (!response.ok) throw new Error(await parseError(response));
+}
+
 export async function fetchHealth() {
   const response = await fetch(apiUrl("/health"));
   if (!response.ok) throw new Error(await parseError(response));
@@ -40,21 +64,24 @@ export async function fetchModels() {
   return modelsSchema.parse(await response.json());
 }
 
-export async function ingestRasters(files: File[], sensor: string, query = ""): Promise<IngestResponse> {
+export async function ingestRasters(files: File[], sensor?: string, query = ""): Promise<IngestResponse> {
   const form = new FormData();
   for (const file of files) form.append("files", file);
-  if (sensor) form.append("sensor", sensor);
+  if (sensor && sensor.trim()) form.append("sensor", sensor.trim());
   if (query) form.append("query", query);
   const response = await fetch(apiUrl("/ingest"), { method: "POST", body: form });
   if (!response.ok) throw new Error(await parseError(response));
   return ingestResponseSchema.parse(await response.json());
 }
 
-export async function runJob(jobId: string, query: string) {
+export async function runJob(jobId: string, query: string, activeSlot?: string, mode?: string) {
+  const payload: Record<string, unknown> = { job_id: jobId, query };
+  if (activeSlot) payload.active_slot = activeSlot;
+  if (mode) payload.mode = mode;
   const response = await fetch(apiUrl("/run"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ job_id: jobId, query }),
+    body: JSON.stringify(payload),
   });
   if (!response.ok) throw new Error(await parseError(response));
   return (await response.json()) as { job_id: string; session_id: string; status: string };

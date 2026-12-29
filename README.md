@@ -7,20 +7,20 @@
 <!-- Animated typewriter — teal to match SatQuery primary #5E8F8A -->
 <p align="center">
   <img
-    src="https://readme-typing-svg.demolab.com?font=IBM+Plex+Sans&weight=500&size=28&duration=2800&pause=1000&color=5E8F8A&center=true&vCenter=true&multiline=false&width=920&height=48&lines=SatQuery+AI;SIH26167+Satellite+Query+Agent;Qwen+routes.+InternVL+talks.+GIS+grounds.;Cartosat.+RISAT.+Ask+the+scene.;The+agent+decides+WHAT.+Specialists+analyse."
+    src="https://readme-typing-svg.demolab.com?font=IBM+Plex+Sans&weight=500&size=28&duration=2800&pause=1000&color=5E8F8A&center=true&vCenter=true&multiline=false&width=920&height=48&lines=SatQuery+AI;SIH26167+Satellite+Query+Agent;OpenRouter+routes.+Specialists+analyse.+GIS+grounds.;Cartosat.+RISAT.+Ask+the+scene.;The+agent+decides+WHAT.+Specialists+analyse."
     alt="SatQuery typing animation"
   />
 </p>
 
 ### Natural-language analysis for ISRO Earth-observation rasters
 
-*Qwen2.5-3B JSON router · frozen LangGraph DAG · InternVL3-1B talking VLM · PostGIS evidence · Analyze ops console*
+*OpenRouter intent router and grounded reasoner · frozen LangGraph DAG · remote-sensing specialists · PostGIS evidence · Analyze ops console*
 
 <br/>
 
 [**API Spec**](./docs/api-spec.md)
 &nbsp;·&nbsp;
-[**Architecture**](./docs/SatQuery_AI_System_Architecture.md)
+[**Current Architecture**](./docs/CURRENT_ARCHITECTURE.md)
 &nbsp;·&nbsp;
 [**Docs**](./docs/README.md)
 &nbsp;·&nbsp;
@@ -37,7 +37,7 @@
   <img src="https://img.shields.io/badge/FastAPI-0.139-009688?style=for-the-badge&logo=fastapi&logoColor=white" alt="FastAPI" />
   <img src="https://img.shields.io/badge/LangGraph-0.2-1C3C3C?style=for-the-badge" alt="LangGraph" />
   <img src="https://img.shields.io/badge/Python-3.12-3776AB?style=for-the-badge&logo=python&logoColor=white" alt="Python" />
-  <img src="https://img.shields.io/badge/Qwen2.5-3B_Instruct-5E8F8A?style=for-the-badge" alt="Qwen2.5-3B" />
+  <img src="https://img.shields.io/badge/OpenRouter-constrained_VLM-5E8F8A?style=for-the-badge" alt="OpenRouter constrained VLM" />
 </p>
 
 <!-- Frontend & GIS -->
@@ -53,8 +53,7 @@
 <p>
   <img src="https://img.shields.io/badge/PostgreSQL-18-4169E1?style=for-the-badge&logo=postgresql&logoColor=white" alt="PostgreSQL" />
   <img src="https://img.shields.io/badge/PostGIS-3.6-74B743?style=for-the-badge" alt="PostGIS" />
-  <img src="https://img.shields.io/badge/Ollama-local-000000?style=for-the-badge" alt="Ollama" />
-  <img src="https://img.shields.io/badge/InternVL3-1B-5E8F8A?style=for-the-badge" alt="InternVL3-1B" />
+  <img src="https://img.shields.io/badge/BigEarthNet-lineage-284B63?style=for-the-badge" alt="BigEarthNet lineage specialist" />
   <img src="https://img.shields.io/badge/uv-venv-DE5FE9?style=for-the-badge" alt="uv" />
 </p>
 
@@ -75,15 +74,17 @@
 [![Read the Spec](https://img.shields.io/badge/Read-API_Spec-0F172A?style=for-the-badge)](./docs/api-spec.md)
 [![Contributing](https://img.shields.io/badge/Contributing-Guide-5E8F8A?style=for-the-badge)](./CONTRIBUTING.md)
 [![Security](https://img.shields.io/badge/Security-Policy-B4554A?style=for-the-badge)](./SECURITY.md)
-[![Code of Conduct](https://img.shields.io/badge/Code-of_Conduct-5E8F8A?style=for-the-badge)](./CODE_OF_CONDUCT.md)
-
 </div>
 
 ---
 
 > [!IMPORTANT]
 > **Architecture locks.** The agent decides WHAT to run. Specialists analyse. GIS says WHERE.
-> Router is **Qwen2.5-3B-Instruct** (text only, JSON schema, Ollama). Talking VLM is **InternVL3-1B** (replaces GeoChat-7B at implementation; graph tool IDs stay `geochat_vqa` / `geochat_describe`). Graph is a **frozen LangGraph StateGraph**. No Redis. No Kafka. No 30B orchestrator. Client polls `GET /jobs/{id}` — one document: **JobView**.
+> The text-only intent router uses OpenRouter with deterministic fallback; the frozen LangGraph and capability matrix decide executable tools. **sar_map** can load a reBEN Sentinel-1 BigEarthNet v2 classifier plus backscatter analysis. **lulc_map** uses a nine-class spectral land-cover pipeline; its BigEarthNet names are taxonomy mapping, not a BigEarthNet-trained optical model. **bit_cd** uses BIT-LEVIR ONNX when installed. OpenRouter is preferred for grounded final synthesis. The VLM does not replace specialist analysis.
+
+## How SatQuery addresses SIH26167 remote-sensing adaptation
+
+SatQuery uses remote-sensing specialists and does not claim a newly fine-tuned VLM. The SAR path can load the reBEN ResNet50 checkpoint trained on Sentinel-1 BigEarthNet v2; obtain its weights separately with the documented fetch script. The optical path is a spectral nine-class land-cover classifier whose scene tags map fractions to BigEarthNet-19 names. That mapping is a taxonomy reference, not a trained BigEarthNet model. Bi-temporal optical change analysis uses the BIT-LEVIR ONNX specialist. Specialist outputs provide evidence for OpenRouter synthesis. Optional weights are not bundled, so model-backed readiness depends on installing the documented checkpoint files.
 
 ## What this is
 
@@ -91,12 +92,12 @@ SatQuery is an ISRO / DoS software problem statement agent for **SAC analysts**.
 
 | You bring | SatQuery returns |
 |---|---|
-| One optical scene + query | Caption / VQA (`geochat_describe` / `geochat_vqa`) |
-| Two dates, same AOI | Change path (`align` → `bit_cd` → vectorize / describe) |
-| Optical + SAR pair | Fusion path (`coregister` → `fusion_s1s2` → agreement) |
-| Phrase + scene | Grounding overlay (`geochat_vqa` → `grounding`) |
+| One optical scene + query | LULC pixel mapping & scene classification (`lulc_map`) |
+| One SAR scene + query | SAR backscatter and, when reBEN weights are installed, 19-class BigEarthNet tagging (`sar_map`) |
+| Two dates, same AOI | Change path (`bit_cd` → `vectorize`) |
+| Optical + SAR pair | Explicit unavailable result until trained fusion weights and inference are supplied |
 
-Configs the gate accepts: **single optical**, **single SAR**, **bi-temporal pair**, **co-registered optical + SAR**. Formats: GeoTIFF / TIFF.
+Configs the gate accepts: **single optical**, **single SAR**, **bi-temporal pair**, and **co-registered optical + SAR**. The current optical/SAR fusion adapter has no trained implementation and reports unavailable. Formats: GeoTIFF / TIFF for analysis uploads; PNG/JPEG can be previewed where the image path supports it.
 
 ## Pipeline
 
@@ -104,9 +105,9 @@ Configs the gate accepts: **single optical**, **single SAR**, **bi-temporal pair
 flowchart LR
   U["Analyst<br/>query + GeoTIFF"] --> I["POST /ingest<br/>classify + persist"]
   I --> R["POST /run<br/>LangGraph"]
-  R --> Q["Qwen 3B<br/>JSON route"]
+  R --> Q["Intent Router<br/>JSON route"]
   Q --> G["Frozen DAG<br/>specialists"]
-  G --> F["Fusion + audit<br/>report"]
+  G --> F["Evidence + honest status<br/>report"]
   F --> J["JobView"]
   J --> UI["Analyze console<br/>poll 2–3s"]
   J --> PG[("Postgres + PostGIS")]
@@ -150,28 +151,26 @@ flowchart TD
   MP --> PF[pair_fitness_gate]
   PF -->|ok| QR[query_router]
   PF -->|unfit pair| RF
-  QR -->|Qwen JSON| TS[tool_selector]
+  QR -->|JSON route| TS[tool_selector]
   QR -->|route fail| RF
   TS --> PP[preprocess]
 
-  PP -->|SINGLE_VQA / CAPTIONING / GROUNDING| GV[geochat_vqa]
-  PP -->|CHANGE_*| AL[align]
+  PP -->|SINGLE_OPTICAL / LULC| LM[lulc_map]
+  PP -->|SINGLE_SAR| SM[sar_map]
+  PP -->|CHANGE_*| BIT[bit_cd]
   PP -->|OPTICAL_SAR| CR[coregister]
   PP -->|unknown| RF
 
-  GV -->|GROUNDING| GR[grounding]
-  GV -->|else| EF[evidence_fusion]
-  GR --> EF
+  LM --> EF[evidence_fusion]
+  SM --> EF
 
-  AL --> BIT[bit_cd]
-  BIT -->|CHANGE_VQA| GD[geochat_describe]
-  BIT -->|CHANGE_DETECTION| VZ[vectorize]
+  BIT -->|vectorize| VZ[vectorize]
+  BIT -->|else| EF
   VZ --> EF
 
   CR --> FU[fusion_s1s2]
   FU --> AG[agreement]
-  AG --> GD
-  GD --> EF
+  AG --> EF
 
   EF --> AU[audit_logger]
   RF --> AU
@@ -179,22 +178,19 @@ flowchart TD
   RG --> END([END])
 
   style QR fill:#1a1e22,stroke:#5e8f8a,color:#e8e4dc
-  style GV fill:#1a1e22,stroke:#5e8f8a,color:#e8e4dc
-  style GD fill:#1a1e22,stroke:#5e8f8a,color:#e8e4dc
+  style LM fill:#1a1e22,stroke:#5e8f8a,color:#e8e4dc
+  style SM fill:#1a1e22,stroke:#5e8f8a,color:#e8e4dc
   style RF fill:#1a1e22,stroke:#b4554a,color:#e8e4dc
   style EF fill:#1a1e22,stroke:#8b959e,color:#e8e4dc
 ```
 
-| Role | Runtime | Notes |
+| Role | Specialist / Model | Notes |
 |---|---|---|
-| Router | `qwen2.5:3b-instruct` via Ollama | Query + manifest → `{task, tools[], params}`. No pixels. |
-| Talking VLM | `OpenGVLab/InternVL3-1B` | VQA, caption, weak grounding, change-crop describe. **Mock until loaded.** |
-| Change mask | BIT | Silent pixel map. Language from the talking VLM on the crop. |
-| Grounding fallback | MobileSAM | Prompted by the VLM phrase — not a second 7B. |
-| Optical + SAR | Dual encoder + linear head | Not SkySense. |
-
-> [!WARNING]
-> BIT, SAM, and optical–SAR fusion still return **mock specialist results**. The talking VLM backend is `mock` until InternVL is loaded (`TALKING_VLM_BACKEND=internvl`). `GET /jobs/{id}/report.pdf` is **501**. The graph, JobView contract, ingest, router, and Analyze UI are live.
+| Router | OpenRouter VLM / Deterministic Rules | Query + manifest → structured task & tool sequence. |
+| SAR Specialist | `sar_map` (optional reBEN ResNet50 + S1 backscatter) | Calibrated dual-pol Sentinel-1 evidence; BigEarthNet tags when checkpoint weights are present. |
+| Optical Specialist | `lulc_map` (spectral nine-class pipeline) | Land-cover fractions and overlays; BigEarthNet names are mapped taxonomy labels, not model predictions. |
+| Change Specialist | `bit_cd` (BIT-LEVIR ONNX) | Silent pixel change detection vectorized to GeoJSON polygons. |
+| Synthesis & Reasoning | `report_generator` (FinalReasoner) | Multi-modal grounded synthesis via OpenRouter VLM without hallucinations. |
 
 ## Console
 
@@ -205,7 +201,7 @@ sequenceDiagram
   actor Analyst
   participant UI as Console :5173
   participant API as FastAPI :8000
-  participant Qwen as Ollama Qwen 3B
+  participant Router as OpenRouter intent router
   participant PG as PostGIS
 
   Analyst->>UI: drop GeoTIFF + query
@@ -213,8 +209,8 @@ sequenceDiagram
   API->>PG: assets + footprint
   API-->>UI: job_id, input_class
   UI->>API: POST /run
-  API->>Qwen: route JSON
-  Qwen-->>API: task + tools
+  API->>Router: route JSON
+  Router-->>API: constrained task + capability-matrix tools
   loop every 2–3s while running
     UI->>API: GET /jobs/{id}
     API-->>UI: JobView
@@ -242,16 +238,21 @@ Dev URLs: API `http://127.0.0.1:8000` · UI `http://127.0.0.1:5173` (CORS locked
 > [!TIP]
 > Use **`uv`** for the Python venv. On Windows OneDrive workspaces, create it with `--link-mode=copy` so packages that cannot hardlink still install.
 
-### 1. Router model
+### Docker Compose deployment
+
+Copy `.env.example` to `.env` for local development, or run with the Compose development defaults:
 
 ```bash
-ollama pull qwen2.5:3b-instruct
-ollama serve
+docker compose up --build
 ```
 
-### 2. Database
+Open the console at `http://localhost:8080`. Nginx serves the built frontend and proxies API requests to FastAPI. Compose persists Postgres and job data, mounts `weights/` for optional specialist checkpoints, waits for Postgres, applies Alembic migrations, and starts one API worker. `models/` is mounted read-only at `/app/models` for the BIT ONNX model and external data. The API is also published at `http://localhost:8000` for direct use. The development defaults are only for local use. Before deployment, set `ENVIRONMENT=production`, a unique `JWT_SECRET_KEY` of at least 32 characters, strong Postgres credentials, and TLS at the public reverse proxy.
 
-Local PostgreSQL 18 + PostGIS 3.6 on `5432` is the current Windows path. Optional Docker (host **5433** so it does not collide):
+### Local development
+
+Set `OPENROUTER_API_KEY` in `.env` to enable primary intent routing and final synthesis. It may be left blank to use deterministic routing and labeled local synthesis fallbacks. VLM-backed final answers cannot be verified without this credential.
+
+Local PostgreSQL with PostGIS on `5432` is the native development path. To run only the Compose database, its host port defaults to `5433`:
 
 ```bash
 docker compose up -d postgres
@@ -296,7 +297,9 @@ cd web
 pnpm i && pnpm dev
 ```
 
-### 5. Smoke a Cartosat scene
+The UI uses relative API paths. Vite proxies `/health`, `/models`, `/ingest`, `/route`, `/run`, `/jobs`, and `/api` to `http://127.0.0.1:8000` by default. Set `SATQUERY_API_PROXY_TARGET` to use another local API host. Set `VITE_API_BASE` only when the UI and API are served from separate origins.
+
+### 5. Smoke the synthetic GeoTIFF fixture
 
 > [!CAUTION]
 > On Windows PowerShell, `curl` is `Invoke-WebRequest`. Multipart uploads need **`curl.exe`**. JSON bodies should be built with `ConvertTo-Json -Compress` or `Invoke-RestMethod`, not a hand-split string.
@@ -304,12 +307,12 @@ pnpm i && pnpm dev
 ```bash
 curl.exe -s http://127.0.0.1:8000/health
 
-curl.exe -F "files=@data/fixtures/cartosat2s_demo.tif" -F "sensor=Cartosat-2S" -F "query=What land-cover classes are visible?" http://127.0.0.1:8000/ingest
+curl.exe -F "files=@data/fixtures/synthetic_optical_demo.tif" -F "sensor=Synthetic RGB demo" -F "query=What land-cover classes are visible?" http://127.0.0.1:8000/ingest
 
 # then POST /run with the returned job_id, poll GET /jobs/{id}
 ```
 
-Fixture: [`data/fixtures/cartosat2s_demo.tif`](./data/fixtures/cartosat2s_demo.tif).
+Fixture: [`data/fixtures/synthetic_optical_demo.tif`](./data/fixtures/synthetic_optical_demo.tif). It is synthetic and demonstrates the upload/UI flow; it is not real satellite imagery or model-accuracy evidence.
 
 ```bash
 pytest tests/ -q
@@ -338,12 +341,14 @@ projects  1:N  jobs
 |---|---|---|
 | `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | `satquery` | Role, secret, database |
 | `DATABASE_URL` | assembled from `POSTGRES_*` | Optional full URL override |
-| `OLLAMA_ROUTER_MODEL` | `qwen2.5:3b-instruct` | JSON router |
-| `TALKING_VLM_MODEL` | `OpenGVLab/InternVL3-1B` | Talking VLM id |
-| `TALKING_VLM_BACKEND` | `mock` | `mock` until InternVL is loaded |
+| `OPENROUTER_API_KEY` | unset | Optional hosted router and final synthesis credential |
 | `CORS_ORIGINS` | Vite `5173` | Analyze UI origin list |
 | `JOB_STORAGE_PATH` | `data/jobs` | Raster + artifact root |
 | `DEFAULT_SRID` | `4326` | WGS84 |
+| `JWT_SECRET_KEY` | development-only local default | Required in production; use at least 32 unique characters |
+| `MAX_UPLOAD_FILE_BYTES` / `MAX_UPLOAD_TOTAL_BYTES` | 100 MiB / 250 MiB | Per-file and per-request upload ceilings |
+| `MAX_UPLOAD_FILES` | `4` | Maximum files in one upload |
+| `RATE_LIMIT_REQUESTS` / `RATE_LIMIT_WINDOW_SECONDS` | `120` / `60` | Per-client general API request window; auth, upload, and run have lower limits |
 
 Full field list: [`.env.example`](./.env.example). Schema detail: [`docs/database_architecture.md`](./docs/database_architecture.md).
 
@@ -353,8 +358,10 @@ Base URL (dev): `http://127.0.0.1:8000`
 
 | Method | Path | Role |
 |---|---|---|
-| `GET` | `/health` | API + Ollama + Postgres LEDs |
-| `GET` | `/models` | Router ready + talking VLM backend |
+| `GET` | `/health` | API, OpenRouter configuration, Postgres and specialist readiness |
+| `GET` | `/models` | Router and specialist readiness |
+| `POST` | `/api/v1/auth/register` / `/login` | Create account / establish a session cookie |
+| `POST` | `/api/v1/auth/logout` | Clear the session cookie |
 | `POST` | `/ingest` | Multipart GeoTIFF → `ingested` |
 | `POST` | `/run` | Start the frozen graph → `202 running` |
 | `POST` | `/route` | Planner only; Analyze does not need it |
@@ -371,6 +378,12 @@ Job status machine: `ingested` → `running` → `completed` | `failed` | `refus
 > JobView never returns local filesystem paths. Artifacts are API URLs (`/jobs/{id}/artifacts/...`). Extra JSON keys are ignored by the UI; missing required keys are a backend bug.
 
 Canonical schema: [`docs/api-spec.md`](./docs/api-spec.md).
+
+## Security and current model limits
+
+Production job creation and job/artifact access require a signed-in account. Job records carry an owner id, and requests for another account's job return 404. Development mode permits unauthenticated local calls. Uploaded files are extension and content checked, stored under generated job-specific names, and bounded by the configured count and byte limits. Rate limits are in-memory per API process; keep the Compose API at one worker or enforce shared limits at the edge when scaling out.
+
+Model availability is explicit. BIT works only when its ONNX model and external data are present. SAR class tags require the separately downloaded reBEN weights; VV/VH scene statistics require two polarization bands. Object detection is unavailable without Ultralytics and a configured EO checkpoint. Optical/SAR fusion and agreement are unavailable because there is no trained fusion implementation. Geographic area calculations require `pyproj`; when unavailable the API returns pixel counts/percentages without square-meter values. These are runtime limitations, not successful empty results.
 
 ## Repository map
 

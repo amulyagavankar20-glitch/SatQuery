@@ -29,6 +29,25 @@ export const jobTraceSchema = z.object({
   timestamp: z.string().nullable().optional(),
 });
 
+export const analysisObjectSchema = z.object({
+  object_id: z.string(),
+  target: z.string(),
+  modality: z.string(),
+  sensor: z.string().nullable().optional(),
+  scene_id: z.string().nullable().optional(),
+  asset_id: z.string().nullable().optional(),
+  mask_path: z.string().nullable().optional(),
+  geometry: z.record(z.string(), z.unknown()).nullable().optional(),
+  bbox: z.array(z.number()).nullable().optional(),
+  centroid: z.array(z.number()).nullable().optional(),
+  label: z.string(),
+  confidence: z.number().min(0).max(1),
+  source_model: z.string(),
+  provenance: z.record(z.string(), z.unknown()).optional().default({}),
+  area_m2: z.number().nullable().optional(),
+  properties: z.record(z.string(), z.unknown()).optional().default({}),
+});
+
 export const jobLulcSchema = z.object({
   backend: z.string(),
   focus: z.string(),
@@ -56,6 +75,7 @@ export const jobViewSchema = z.object({
   answer: jobAnswerSchema.nullable().optional(),
   assets: z.array(jobAssetSchema).optional().default([]),
   overlays: z.array(jobOverlaySchema).optional().default([]),
+  analysis_objects: z.array(analysisObjectSchema).optional().default([]),
   traces: z.array(jobTraceSchema).optional().default([]),
   warnings: z.array(z.string()).optional().default([]),
   errors: z.array(z.string()).optional().default([]),
@@ -74,6 +94,7 @@ export const ingestAssetSchema = z.object({
   height: z.number().nullable().optional(),
   crs: z.string().nullable().optional(),
   bounds_wgs84: z.array(z.number()).nullable().optional(),
+  preview_url: z.string().nullable().optional(),
 });
 
 export const ingestResponseSchema = z.object({
@@ -93,7 +114,6 @@ export const healthSchema = z.object({
   status: z.string(),
   router_model: z.string().optional(),
   talking_vlm: z.string().optional(),
-  ollama: z.string().optional(),
   postgres: z
     .object({
       status: z.string().optional(),

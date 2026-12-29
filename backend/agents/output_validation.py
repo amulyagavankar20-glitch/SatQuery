@@ -41,33 +41,46 @@ class Evidence(BaseModel):
 def _required_tools_for_task(task: str, input_class: str = "") -> list[str]:
     """Return the list of tool identifiers that must have produced results for *task*.
 
-    The mapping mirrors the graph paths defined in ``backend.agents.graph``.
+    The mapping mirrors the graph paths defined in ``backend.agents.graph`` and
+    takes into account whether the modality is SAR or Optical.
     """
+    if input_class in ("SINGLE_SAR", "InputClass.SINGLE_SAR"):
+        sar_mapping: dict[str, list[str]] = {
+            "SINGLE_VQA":           ["sar_map"],
+            "CAPTIONING":           ["sar_map"],
+            "GROUNDING":            ["sar_map", "grounding"],
+        }
+        if task in sar_mapping:
+            return sar_mapping[task]
+
     mapping: dict[str, list[str]] = {
-        "CHANGE_DETECTION":     ["bit_analyze"],
-        "CHANGE_VQA":           ["bit_analyze"],
-        "OPTICAL_SAR_ANALYSIS": ["geoground_analyze", "sarchat_vqa"],
+        "SINGLE_VQA":           ["lulc_map"],
+        "CAPTIONING":           ["lulc_map"],
+        "GROUNDING":            ["lulc_map"],
+        "CHANGE_DETECTION":     ["bit_cd"],
+        "CHANGE_VQA":           ["bit_cd"],
+        "OPTICAL_SAR_ANALYSIS": ["coregister", "fusion_s1s2", "agreement"],
     }
-    if task in {"SINGLE_VQA", "CAPTIONING", "GROUNDING"}:
-        return ["sarchat_vqa"] if input_class == "SINGLE_SAR" else ["geoground_analyze"]
     return mapping.get(task, [])
 
 
 def _collect_evidence(state: "GraphState") -> Evidence:
     ev = Evidence()
     for tr in state.get("specialist_results", []):  # type: ignore[union-attr]
+        tool_id = getattr(tr, "tool_id", None) or (tr.get("tool_id") if isinstance(tr, dict) else None)
+        spatial_refs = getattr(tr, "spatial_refs", None) or (tr.get("spatial_refs") if isinstance(tr, dict) else None)
         # Model evidence – tools that produce a textual or semantic answer
-        if tr.tool_id in {"geoground_analyze", "sarchat_vqa"}:
+        if tool_id in {"sar_map", "lulc_map"}:
             ev.model_evidence.append(tr)
         # Temporal evidence – tools that operate on a time series
-        if tr.tool_id == "bit_analyze":
+        if tool_id in {"bit_cd", "vectorize", "align"}:
             ev.temporal_evidence.append(tr)
         # Cross-modal evidence – fusion and agreement tools
-        if tr.tool_id in {"geoground_analyze", "sarchat_vqa"} and state.get("input_class") == "OPTICAL_SAR":
+        if tool_id in {"fusion_s1s2", "agreement", "coregister"}:
             ev.cross_modal_evidence.append(tr)
         # Spatial evidence – any spatial_refs attached to the result
-        if tr.spatial_refs:
-            ev.spatial_evidence.extend(tr.spatial_refs)  # type: ignore[arg-type]
+        if spatial_refs:
+            ev.spatial_evidence.extend(spatial_refs)  # type: ignore[arg-type]
     return ev
 
 
@@ -79,10 +92,9 @@ def _validate_spatial_refs(spatial_refs: list[dict[str, Any]]) -> bool:
     for geo in spatial_refs:
         if not isinstance(geo, dict):
             return False
-        if {"type", "coordinates"}.issubset(geo):
-            if geo["type"] and geo["coordinates"]:
-                continue
-        if "bbox" not in geo and "local_bbox" not in geo and "bbox_wgs84" not in geo:
+        if "type" not in geo or "coordinates" not in geo:
+            return False
+        if not geo["type"] or not geo["coordinates"]:
             return False
     return True
 
@@ -102,9 +114,14 @@ def _aggregate_signals(state: "GraphState", evidence: Evidence) -> list[str]:
 
     # Tool success – all required tools completed without error
     task = state.get("detected_task", "") or ""
-    required = _required_tools_for_task(task, str(state.get("input_class", "")))
-    tool_ids = {tr.tool_id for tr in state.get("specialist_results", [])  # type: ignore[union-attr]
-                if tr.status == "success"}
+    raw_input_class = state.get("input_class", "")
+    input_class_str = raw_input_class.value if hasattr(raw_input_class, "value") else str(raw_input_class or "")
+    required = _required_tools_for_task(task, input_class_str)
+    tool_ids = {
+        getattr(tr, "tool_id", None) or (tr.get("tool_id") if isinstance(tr, dict) else None)
+        for tr in state.get("specialist_results", [])
+        if (getattr(tr, "status", None) or (tr.get("status") if isinstance(tr, dict) else None)) == "success"
+    } - {None}
     if required and set(required).issubset(tool_ids):
         signals.append("tool_success")
 
@@ -113,11 +130,11 @@ def _aggregate_signals(state: "GraphState", evidence: Evidence) -> list[str]:
         signals.append("spatial_consistency")
 
     # Cross-modal agreement – both fusion and agreement ran successfully
-    if {"geoground_analyze", "sarchat_vqa"}.issubset(tool_ids):
+    if "fusion_s1s2" in tool_ids and "agreement" in tool_ids:
         signals.append("cross_modal_agreement")
 
-    # Evidence completeness – we have at least one model evidence item
-    if evidence.model_evidence:
+    # Evidence completeness – we have at least one specialist evidence item
+    if evidence.model_evidence or evidence.temporal_evidence or evidence.cross_modal_evidence:
         signals.append("evidence_completeness")
 
     return signals
@@ -193,19 +210,26 @@ def validate_output(state: "GraphState") -> ValidationResult:
                     messages=messages,
                 )
 
-    # 2. Required output existence
-    required_tools = _required_tools_for_task(task, str(state.get("input_class", "")))
-    available_tools = {tr.tool_id for tr in state.get("specialist_results", [])}  # type: ignore[union-attr]
+    raw_input_class = state.get("input_class", "")
+    input_class_str = raw_input_class.value if hasattr(raw_input_class, "value") else str(raw_input_class or "")
+    required_tools = _required_tools_for_task(task, input_class_str)
+    available_tools = {
+        getattr(tr, "tool_id", None) or (tr.get("tool_id") if isinstance(tr, dict) else None)
+        for tr in state.get("specialist_results", [])
+    } - {None}
     missing = set(required_tools) - available_tools
     if missing:
         messages.append(f"Missing required tool results: {', '.join(sorted(missing))}.")
 
     # 3. Tool result schema validation
     for tr in state.get("specialist_results", []):  # type: ignore[union-attr]
-        if tr.status != "success":
-            messages.append(f"Tool '{tr.tool_id}' reported status '{tr.status}'.")
-        if tr.result is None and tr.status == "success":
-            messages.append(f"Tool '{tr.tool_id}' produced no result despite status=success.")
+        status = getattr(tr, "status", None) or (tr.get("status") if isinstance(tr, dict) else None)
+        tool_id = getattr(tr, "tool_id", None) or (tr.get("tool_id") if isinstance(tr, dict) else None)
+        result_val = getattr(tr, "result", None) if hasattr(tr, "result") else (tr.get("result") if isinstance(tr, dict) else None)
+        if status != "success":
+            messages.append(f"Tool '{tool_id}' reported status '{status}'.")
+        if result_val is None and status == "success":
+            messages.append(f"Tool '{tool_id}' produced no result despite status=success.")
 
     # 4-5. Spatial evidence validation
     evidence = _collect_evidence(state)
@@ -214,12 +238,14 @@ def validate_output(state: "GraphState") -> ValidationResult:
             messages.append("Spatial evidence contains invalid geometry.")
 
     # 6. Evidence completeness
-    if not evidence.model_evidence and required_tools:
-        messages.append("No model evidence was generated.")
+    has_evidence = bool(evidence.model_evidence or evidence.temporal_evidence or evidence.cross_modal_evidence)
+    if not has_evidence and required_tools:
+        messages.append("No model or specialist evidence was generated.")
 
     # 7. Cross-modal agreement where applicable
-    if task == "OPTICAL_SAR_ANALYSIS" and not {"geoground_analyze", "sarchat_vqa"}.issubset(available_tools):
-        messages.append("Independent GeoGround and SARChat evidence is required for OPTICAL_SAR_ANALYSIS.")
+    if task == "OPTICAL_SAR_ANALYSIS":
+        if not ("fusion_s1s2" in available_tools and "agreement" in available_tools):
+            messages.append("Cross-modal agreement evidence missing for OPTICAL_SAR_ANALYSIS.")
 
     is_valid = len(messages) == 0
 

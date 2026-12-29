@@ -102,62 +102,86 @@ class OpticalSARPreprocessor(BasePreprocessor):
 
         try:
             with rasterio.open(opt_path) as src_opt, rasterio.open(sar_path) as src_sar:
-                crs_opt = src_opt.crs.to_string() if src_opt.crs else "EPSG:4326"
-                crs_sar = src_sar.crs.to_string() if src_sar.crs else "EPSG:4326"
-
-                spatial_rel = compute_spatial_overlap(
-                    bounds1=[src_opt.bounds.left, src_opt.bounds.bottom, src_opt.bounds.right, src_opt.bounds.top],
-                    crs1=crs_opt,
-                    bounds2=[src_sar.bounds.left, src_sar.bounds.bottom, src_sar.bounds.right, src_sar.bounds.top],
-                    crs2=crs_sar,
+                has_georef = (
+                    src_opt.crs is not None and src_sar.crs is not None
+                    and not getattr(src_opt.transform, "is_identity", False)
+                    and not getattr(src_sar.transform, "is_identity", False)
                 )
+                aligned_opt_tif = proc_opt_dir / f"aligned_optical_{opt_path.stem}.tif"
+                aligned_sar_tif = proc_sar_dir / f"aligned_sar_{sar_path.stem}.tif"
 
-                if not spatial_rel.has_sufficient_overlap or not spatial_rel.intersection_bbox_wgs84:
-                    raise InsufficientOverlapError(
-                        "Optical and SAR rasters do not share sufficient geographic intersection."
-                    )
+                if not has_georef:
+                    # Cross-modal alignment without georeferencing can only be pixel based.
+                    from PIL import Image
 
-                # Reference grid: Use Optical CRS and Optical resolution
-                target_crs = CRS.from_string(crs_opt)
-                x_res = abs(src_opt.transform.a)
-                y_res = abs(src_opt.transform.e)
-
-                if target_crs.is_geographic:
-                    inter_bounds = spatial_rel.intersection_bbox_wgs84
+                    grid_w, grid_h = src_opt.width, src_opt.height
+                    left, bottom, right, top = 0.0, 0.0, float(grid_w), float(grid_h)
+                    inter_bounds = None
+                    crs_opt = "PIXEL"
+                    grid_transform = from_bounds(left, bottom, right, top, grid_w, grid_h)
+                    opt_data = src_opt.read()
+                    sar_data = src_sar.read()
+                    if sar_data.shape[1:] != (grid_h, grid_w):
+                        resized = [
+                            np.asarray(Image.fromarray(band).resize((grid_w, grid_h), Image.Resampling.BILINEAR))
+                            for band in sar_data
+                        ]
+                        sar_data = np.stack(resized, axis=0)
+                    for path, raster in ((aligned_opt_tif, opt_data), (aligned_sar_tif, sar_data)):
+                        with rasterio.open(
+                            path, "w", driver="GTiff", height=grid_h, width=grid_w,
+                            count=raster.shape[0], dtype=raster.dtype, transform=grid_transform,
+                        ) as dst:
+                            dst.write(raster)
                 else:
-                    inter_bounds = list(
-                        transform_bounds(
-                            "EPSG:4326",
-                            target_crs,
-                            *spatial_rel.intersection_bbox_wgs84,
-                        )
+                    crs_opt = src_opt.crs.to_string()
+                    crs_sar = src_sar.crs.to_string()
+
+                    spatial_rel = compute_spatial_overlap(
+                        bounds1=[src_opt.bounds.left, src_opt.bounds.bottom, src_opt.bounds.right, src_opt.bounds.top],
+                        crs1=crs_opt,
+                        bounds2=[src_sar.bounds.left, src_sar.bounds.bottom, src_sar.bounds.right, src_sar.bounds.top],
+                        crs2=crs_sar,
                     )
 
-                left, bottom, right, top = inter_bounds
-                grid_w = max(1, int(round((right - left) / x_res)))
-                grid_h = max(1, int(round((top - bottom) / y_res)))
-                grid_transform = from_bounds(left, bottom, right, top, grid_w, grid_h)
+                    if not spatial_rel.has_sufficient_overlap or not spatial_rel.intersection_bbox_wgs84:
+                        raise InsufficientOverlapError(
+                            "Optical and SAR rasters do not share sufficient geographic intersection."
+                        )
+
+                    # Reference grid: Use Optical CRS and Optical resolution
+                    target_crs = CRS.from_string(crs_opt)
+                    x_res = abs(src_opt.transform.a)
+                    y_res = abs(src_opt.transform.e)
+
+                    if target_crs.is_geographic:
+                        inter_bounds = spatial_rel.intersection_bbox_wgs84
+                    else:
+                        inter_bounds = list(
+                            transform_bounds(
+                                "EPSG:4326",
+                                target_crs,
+                                *spatial_rel.intersection_bbox_wgs84,
+                            )
+                        )
+
+                    left, bottom, right, top = inter_bounds
+                    grid_w = max(1, int(round((right - left) / x_res)))
+                    grid_h = max(1, int(round((top - bottom) / y_res)))
+                    grid_transform = from_bounds(left, bottom, right, top, grid_w, grid_h)
 
             steps.append("reproject_and_resample_both_to_common_spatial_grid")
-            aligned_opt_tif = proc_opt_dir / f"aligned_optical_{opt_path.stem}.tif"
-            aligned_sar_tif = proc_sar_dir / f"aligned_sar_{sar_path.stem}.tif"
-
-            reproject_and_resample_raster(
-                src_path=opt_path,
-                dst_path=aligned_opt_tif,
-                target_crs=crs_opt,
-                target_bounds=[left, bottom, right, top],
-                target_resolution=(x_res, y_res),
-                resampling_method=Resampling.bilinear,
-            )
-            reproject_and_resample_raster(
-                src_path=sar_path,
-                dst_path=aligned_sar_tif,
-                target_crs=crs_opt,
-                target_bounds=[left, bottom, right, top],
-                target_resolution=(x_res, y_res),
-                resampling_method=Resampling.bilinear,
-            )
+            if has_georef:
+                reproject_and_resample_raster(
+                    src_path=opt_path, dst_path=aligned_opt_tif, target_crs=crs_opt,
+                    target_bounds=[left, bottom, right, top], target_resolution=(x_res, y_res),
+                    resampling_method=Resampling.bilinear,
+                )
+                reproject_and_resample_raster(
+                    src_path=sar_path, dst_path=aligned_sar_tif, target_crs=crs_opt,
+                    target_bounds=[left, bottom, right, top], target_resolution=(x_res, y_res),
+                    resampling_method=Resampling.bilinear,
+                )
 
             # Modality-specific preprocessing on aligned grids
             steps.append("modality_specific_preprocessing_and_normalization")

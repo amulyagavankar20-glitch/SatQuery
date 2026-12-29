@@ -30,23 +30,15 @@ class Settings(BaseSettings):
     POSTGRES_DB: str = "satquery"
     DATABASE_URL: str | None = None
     DATABASE_REPLICA_URL: str | None = None
-    DB_POOL_SIZE: int = 5
-    DB_MAX_OVERFLOW: int = 10
+    DB_POOL_SIZE: int = 10
+    DB_MAX_OVERFLOW: int = 20
     DB_POOL_TIMEOUT: int = 30
     DB_ECHO: bool = False
 
     # Security & JWT
-    JWT_SECRET_KEY: str = "dev-secret-key-satquery-2026"
+    JWT_SECRET_KEY: str | None = None
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 1440
-
-    # Redis & Celery
-    REDIS_URL: str = "redis://127.0.0.1:6379/0"
-    CELERY_BROKER_URL: str = "redis://127.0.0.1:6379/0"
-
-    # Vector DB (Qdrant)
-    QDRANT_HOST: str = "127.0.0.1"
-    QDRANT_PORT: int = 6333
 
     # Environment & Logging
     ENVIRONMENT: str = "development"
@@ -63,45 +55,25 @@ class Settings(BaseSettings):
 
     # Vision-Language Model (VLM) via OpenRouter API (Server-side)
     VLM_PROVIDER: str = "openrouter"
-    VLM_MODEL: str = "qwen/qwen-2.5-72b-instruct:free"
+    VLM_MODEL: str = "google/gemma-4-31b-it:free"
     VLM_COST_SAFETY_ENFORCE_FREE: bool = True
     OPENROUTER_API_KEY: str | None = None
     QWEN_API_KEY: str | None = None  # Alias support if configured as QWEN_API_KEY in .env
     QWEN_VL_MODEL: str | None = None  # Legacy alias
     OPENROUTER_BASE_URL: str = "https://openrouter.ai/api/v1"
-    OPENROUTER_TIMEOUT_SECONDS: float = 60.0
+    OPENROUTER_TIMEOUT_SECONDS: float = 120.0
 
-    # Legacy/Fallback Qwen Router via Ollama (retained for backward compatibility)
-    OLLAMA_BASE_URL: str = "http://localhost:11434"
-    OLLAMA_ROUTER_MODEL: str | None = "qwen2.5:3b-instruct"
-    OLLAMA_TIMEOUT_SECONDS: float = 180.0
-
-    # Model Slotting & Weights Architecture (3 Slots: Router, Talking VLM, Specialists)
-    ROUTER_BACKEND: str = "ollama"
+    # Model Slotting & Weights Architecture
+    ROUTER_BACKEND: str = "auto"
     ROUTER_WEIGHTS_PATH: str | None = None
-    TALKING_VLM_MODEL: str | None = "OpenGVLab/InternVL3-1B"
-    TALKING_VLM_BACKEND: str = "mock"
+    TALKING_VLM_MODEL: str | None = None
+    TALKING_VLM_BACKEND: str = "auto"
     TALKING_VLM_WEIGHTS_PATH: str | None = None
-    # Local specialist checkpoints.  Their loaders are isolated under
-    # backend.inference and are never fetched or run remotely by default.
-    GEOGROUND_MODEL_PATH: str | None = None
-    BIT_CHECKPOINT_PATH: str | None = None
-    BIT_ROOT: str | None = None
-    BIT_PROJECT_NAME: str = "BIT_LEVIR"
-    BIT_CHECKPOINT_NAME: str = "best_ckpt.pt"
-    BIT_IMAGE_SIZE: int = 256
-    # Values from the final mask-cleanup cell in models/BIT.ipynb.
-    BIT_CLOSE_KERNEL_SIZE: int = 7
-    BIT_OPEN_KERNEL_SIZE: int = 3
-    BIT_MIN_REGION_AREA: int = 200
-    BIT_WEIGHTS_PATH: str | None = None
-    SAM_WEIGHTS_PATH: str | None = None
+    BIT_WEIGHTS_PATH: str | None = "models/BIT_LEVIR_model.onnx"
     FUSION_WEIGHTS_PATH: str | None = None
-    # Optional flood head (Prithvi-EO Sen1Floods11). Leave unset to keep the
-    # default land-cover path at Dynamic World / spectral (~no extra RAM).
+    # Optional flood head (Prithvi-EO Sen1Floods11).
     PRITHVI_FLOOD_WEIGHTS_PATH: str | None = None
-    # Optional reBEN ResNet50 (12-band S2). Leave unset: BEN-19 tags come from
-    # the Dynamic World / spectral fractions (taxonomy only, no extra download).
+    # Optional reBEN ResNet50 (12-band S2).
     BIGEARTHNET_WEIGHTS_PATH: str | None = None
 
     # Sentinel-1 reBEN ResNet50 (BigEarthNet v2)
@@ -109,6 +81,11 @@ class Settings(BaseSettings):
 
     # CORS
     CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173"
+    MAX_UPLOAD_FILE_BYTES: int = 104857600
+    MAX_UPLOAD_TOTAL_BYTES: int = 262144000
+    MAX_UPLOAD_FILES: int = 4
+    RATE_LIMIT_REQUESTS: int = 120
+    RATE_LIMIT_WINDOW_SECONDS: int = 60
 
     @property
     def cors_origin_list(self) -> list[str]:
@@ -126,8 +103,10 @@ class Settings(BaseSettings):
             # Fallback to primary for replica if not explicitly set
             self.DATABASE_REPLICA_URL = self.DATABASE_URL
 
-        if not self.JWT_SECRET_KEY or not self.JWT_SECRET_KEY.strip():
-            raise ValueError("JWT_SECRET_KEY must be configured in environment or .env file.")
+        if self.ENVIRONMENT.lower() == "development":
+            self.JWT_SECRET_KEY = self.JWT_SECRET_KEY or "development-only-change-me"
+        elif not self.JWT_SECRET_KEY or len(self.JWT_SECRET_KEY) < 32:
+            raise ValueError("JWT_SECRET_KEY must contain at least 32 characters outside development.")
 
         if not self.OPENROUTER_API_KEY and self.QWEN_API_KEY:
             self.OPENROUTER_API_KEY = self.QWEN_API_KEY

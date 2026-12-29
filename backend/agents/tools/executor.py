@@ -21,40 +21,32 @@ from sqlalchemy.orm import Session
 
 from backend.models import ToolRegistry
 from backend.agents.tools.base import BaseTool, ToolResult
-from backend.agents.tools.mock_tools import (
-    MockGeochatVQA,
-    MockGeochatDescribe,
-    MockGrounding,
-    MockBitCD,
-    MockAlign,
-    MockVectorize,
-    MockCoregister,
-    MockFusion,
-    MockAgreement,
-    MockMobileSAM,
+from backend.agents.tools.utility_tools import (
+    AlignTool,
+    VectorizeTool,
+    CoregisterTool,
+    FusionTool,
+    AgreementTool,
 )
-from backend.agents.tools.sar_map import SarMapTool as SARChatTool
-from backend.agents.tools.geoground import GeoGroundTool
-from backend.agents.tools.bit import BITTool
+from backend.agents.tools.sar_map import SarMapTool
+from backend.agents.tools.bit_cd import BITChangeDetectionTool
+from backend.agents.tools.lulc import LulcMapTool
+from backend.agents.tools.yolo_detector import YOLODetectorTool
 
 # ---------------------------------------------------------------------------
 # Canonical mapping from tool_id → concrete implementation class.
 # Every tool ID used by graph.py / ToolSelector MUST appear here.
 # ---------------------------------------------------------------------------
 _TOOL_IMPLEMENTATIONS: dict[str, type[BaseTool]] = {
-    "geoground_analyze": GeoGroundTool,
-    "sarchat_vqa":      SARChatTool,
-    "bit_analyze":      BITTool,
-    "geochat_vqa":      MockGeochatVQA,
-    "geochat_describe": MockGeochatDescribe,
-    "grounding":        MockGrounding,
-    "bit_cd":           MockBitCD,
-    "align":            MockAlign,
-    "vectorize":        MockVectorize,
-    "coregister":       MockCoregister,
-    "fusion_s1s2":      MockFusion,
-    "agreement":        MockAgreement,
-    "mobile_sam":       MockMobileSAM,
+    "sar_map":          SarMapTool,
+    "lulc_map":         LulcMapTool,
+    "yolo_detector":    YOLODetectorTool,
+    "bit_cd":           BITChangeDetectionTool,
+    "align":            AlignTool,
+    "vectorize":        VectorizeTool,
+    "coregister":       CoregisterTool,
+    "fusion_s1s2":      FusionTool,
+    "agreement":        AgreementTool,
 }
 
 
@@ -86,7 +78,7 @@ def _load_tool(tool_id: str, db: Session | None) -> BaseTool:
     return impl_cls()
 
 
-def run_tool(tool_id: str, params: Mapping[str, Any], db: Session) -> ToolResult:
+def run_tool(tool_id: str, params: Mapping[str, Any], db: Session | None = None) -> ToolResult:
     """Execute a specialist tool and return a standardized ``ToolResult``.
 
     The function performs:

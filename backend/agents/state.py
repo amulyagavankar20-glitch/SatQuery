@@ -27,6 +27,10 @@ class GraphState(TypedDict, total=False):
     pair_fitness: dict[str, Any]
 
     # ── Routing & Planning ────────────────────────────────────────────────────
+    query_plan: dict[str, Any] | None
+    scene_context: dict[str, Any] | None
+    active_slot: str | None
+    mode: str | None
     detected_task: str
     target: str
     requested_operation: str
@@ -34,8 +38,6 @@ class GraphState(TypedDict, total=False):
     route: RouteResponse
     selected_tools: list[str]
     execution_plan: list[ToolSelection]
-    plan_summary: dict[str, Any]
-    retry_count: int
     injected_task: str | None  # test-only bypass of the live Qwen router
     db_factory: Any               # test/request-injected SQLAlchemy session factory
 
@@ -57,7 +59,8 @@ class GraphState(TypedDict, total=False):
     warnings: list[str]
     refusal_reason: str | None
     failure_reason: str | None
+    modality_recovery_note: str | None
     final_answer: str | None
     report_paths: list[str]
-    status: str
+    status: str                # running | completed | failed | refused
     report: dict[str, Any] | None

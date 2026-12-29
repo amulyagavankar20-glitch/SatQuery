@@ -6,9 +6,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker, SessionTransaction
 
 from backend.config import settings
-import sys
-from src.logger import logging
-from src.exception import CustomException
+from backend.logger import logging
 
 # Primary Engine (Writes)
 engine = create_engine(
@@ -66,13 +64,6 @@ def get_db() -> Generator[Session, None, None]:
 
 def check_db_connection() -> dict:
     """Utility function to verify connectivity and PostGIS extension status."""
-    import socket
-    try:
-        with socket.create_connection((settings.POSTGRES_HOST, settings.POSTGRES_PORT), timeout=0.3):
-            pass
-    except Exception as e:
-        return {"status": "unreachable", "error": f"Database port unreachable: {e}"}
-
     try:
         with engine.connect() as conn:
             db_version = conn.execute(text("SELECT version();")).scalar()

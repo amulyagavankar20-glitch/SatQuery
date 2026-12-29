@@ -11,7 +11,7 @@ import torch.nn.functional as F
 
 from backend.agents.tools.bigearthnet import BEN19
 from backend.config import settings
-from src.logger import logging
+from backend.logger import logging
 
 HF_REPO = "BIFOLD-BigEarthNetv2-0/resnet50-s1-v0.2.0"
 IMAGE_SIZE = 120
