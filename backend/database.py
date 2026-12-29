@@ -6,9 +6,7 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker, SessionTransaction
 
 from backend.config import settings
-import sys
 from backend.logger import logging
-from backend.exceptions import CustomException
 
 # Primary Engine (Writes)
 engine = create_engine(
@@ -17,6 +15,7 @@ engine = create_engine(
     max_overflow=settings.DB_MAX_OVERFLOW,
     pool_timeout=settings.DB_POOL_TIMEOUT,
     echo=settings.DB_ECHO,
+    connect_args={"connect_timeout": 2},
 )
 
 # Replica Engine (Reads)
@@ -26,6 +25,7 @@ replica_engine = create_engine(
     max_overflow=settings.DB_MAX_OVERFLOW,
     pool_timeout=settings.DB_POOL_TIMEOUT,
     echo=settings.DB_ECHO,
+    connect_args={"connect_timeout": 2},
 )
 
 class RoutingSession(Session):
@@ -74,5 +74,5 @@ def check_db_connection() -> dict:
                 "postgis_version": postgis_version,
             }
     except Exception as e:
-        logging.error(f"Database connection failed: {e}")
-        raise CustomException(e, sys)
+        logging.warning(f"Database connection failed or offline: {e}")
+        return {"status": "unreachable", "error": str(e)}

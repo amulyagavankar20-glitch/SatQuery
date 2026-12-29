@@ -147,7 +147,7 @@ function mapLiveJob(job: JobView, slots: SceneSlot[], overlays?: OverlayCollecti
             ...(t.message ? { message: t.message } : {}),
           },
         }))
-      : (mockAssistantTurn(job.query, slots).trace ?? []);
+      : [];
 
   const dedupedTrace: TraceStep[] = [];
   for (const step of rawTraces) {
