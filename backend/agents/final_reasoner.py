@@ -253,6 +253,12 @@ def _synthesize_optical_lulc_answer(query: str, payload: dict[str, Any], method:
             return f"Total vegetated area is estimated to cover approximately **{veg_pct:.0f}%** of this optical scene."
 
     # 3. OBJECT DETECTION QUERIES / LOCALIZED STRUCTURES
+    # Land-cover analysis cannot find vehicles or vessels, so never answer as if it had looked.
+    if re.search(r"\b(ships?|boats?|vessels?|vehicles?|cars?|trucks?|aircraft|airplanes?|planes?)\b", ql):
+        return (
+            "No object detector result is available, so I cannot count or confirm vehicles, vessels "
+            "or aircraft in this image."
+        )
     if any(w in ql for w in ["object", "objects", "vehicle", "ship", "building", "buildings", "structure", "structures", "cluster", "clusters"]):
         dets = payload.get("detections") or []
         if dets:
@@ -346,6 +352,30 @@ Grounding & Anti-Hallucination Rules:
 Response Guidelines:
 - Directly answer the question in clear, natural prose.
 - Reference key metrics accurately (e.g. percentages, areas, polarizations)."""
+
+    def system_prompt_for(
+        self,
+        image_refs: list[str] | None,
+        specialist_results: list[ToolResult],
+    ) -> str:
+        """Base rules, plus what the model may add when it can see the image."""
+        prompt = self.build_system_prompt()
+        if any(Path(img).exists() for img in (image_refs or [])):
+            prompt += (
+                "\n\nImage Rules (an image is attached):\n"
+                "- For description and question-answering requests you may also report clearly visible "
+                "features, such as settlements, field plots, roads and water bodies. This is an exception "
+                "to rules 1 and 2 for qualitative observations only.\n"
+                "- Put them under the heading 'Visual observations (not measured)'.\n"
+                "- Percentages, areas, counts and coordinates must still come only from specialist findings. "
+                "Never count objects from the image."
+            )
+        if any("optical_rgb_heuristic" in str(r.result) for r in specialist_results):
+            prompt += (
+                "\n- The land-cover figures come from a coarse RGB colour rule. A 0% or missing class does "
+                "not mean it is absent. Never state that crops, trees or buildings are absent on that basis."
+            )
+        return prompt
 
     def build_user_prompt(
         self,
@@ -534,7 +564,7 @@ Response Guidelines:
         Asynchronously generates a human-readable final answer via VLM.
         Returns: (final_answer_text, provenance) where provenance is 'vlm' or 'deterministic_fallback'.
         """
-        system_prompt = self.build_system_prompt()
+        system_prompt = self.system_prompt_for(image_refs, specialist_results)
         user_prompt = self.build_user_prompt(
             query=query,
             specialist_results=specialist_results,
@@ -589,7 +619,7 @@ Response Guidelines:
         Synchronously generates a human-readable final answer via VLM.
         Returns: (final_answer_text, provenance) where provenance is 'vlm' or 'deterministic_fallback'.
         """
-        system_prompt = self.build_system_prompt()
+        system_prompt = self.system_prompt_for(image_refs, specialist_results)
         user_prompt = self.build_user_prompt(
             query=query,
             specialist_results=specialist_results,

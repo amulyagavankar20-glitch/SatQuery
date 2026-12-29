@@ -113,7 +113,7 @@ export type IngestResponse = z.infer<typeof ingestResponseSchema>;
 export const healthSchema = z.object({
   status: z.string(),
   router_model: z.string().optional(),
-  talking_vlm: z.string().optional(),
+  talking_vlm: z.string().nullish(),
   postgres: z
     .object({
       status: z.string().optional(),
@@ -139,7 +139,7 @@ export type ModelSlot = z.infer<typeof modelSlotSchema>;
 export const modelsSchema = z.object({
   router_model: z.string().optional(),
   router_ready: z.boolean().optional(),
-  talking_vlm: z.string().optional(),
+  talking_vlm: z.string().nullish(),
   talking_vlm_backend: z.string().optional(),
   available: z.array(z.string()).optional(),
   model_slots: z.array(modelSlotSchema).optional().default([]),

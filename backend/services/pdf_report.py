@@ -8,6 +8,8 @@ and execution audit trace.
 
 from __future__ import annotations
 
+import re
+from xml.sax.saxutils import escape
 import io
 from datetime import datetime, timezone
 from pathlib import Path
@@ -40,6 +42,18 @@ DARK_BG = HexColor("#121417")
 SURFACE_BG = HexColor("#1A1E22")
 TEXT_MUTED = HexColor("#666666")
 BORDER_COLOR = HexColor("#DDDDDD")
+
+
+def _to_markup(text: str) -> str:
+    """Convert the small Markdown subset used in answers to ReportLab markup."""
+    lines = []
+    for line in escape(text).splitlines():
+        line = re.sub(r"^\s*#{1,6}\s+(.*)$", r"<b>\1</b>", line)
+        line = re.sub(r"^\s*[*-]\s+", "\u2022 ", line)
+        line = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", line)
+        line = re.sub(r"(?<![\w*])\*(?!\s)([^*]+?)(?<!\s)\*(?![\w*])", r"<i>\1</i>", line)
+        lines.append(line)
+    return "<br/>".join(lines)
 
 
 def generate_job_pdf(job_view: JobView) -> bytes:
@@ -218,7 +232,7 @@ def generate_job_pdf(job_view: JobView) -> bytes:
     # 4. Grounded Analysis Answer
     elements.append(Paragraph("Specialist & VLM Grounded Findings", heading_style))
     answer_text = (job_view.answer.text if job_view.answer and job_view.answer.text else "Analysis complete. No narrative text generated.")
-    answer_box = Table([[Paragraph(answer_text, body_style)]], colWidths=[520])
+    answer_box = Table([[Paragraph(_to_markup(answer_text), body_style)]], colWidths=[520])
     answer_box.setStyle(
         TableStyle([
             ("BACKGROUND", (0, 0), (-1, -1), HexColor("#FFFFFF")),
@@ -237,7 +251,7 @@ def generate_job_pdf(job_view: JobView) -> bytes:
     if route:
         selected = ", ".join(route.get("selected_tools", [])) if isinstance(route, dict) else "None"
         route_info = (
-            f"<b>Orchestrator:</b> {route.get('model', 'Qwen2.5-3B-Instruct')} | "
+            f"<b>Orchestrator:</b> {route.get('model') or 'not recorded'} | "
             f"<b>Target Task:</b> {route.get('task', job_view.task)} | "
             f"<b>Selected Specialists:</b> {selected}<br/>"
             f"<b>Routing Policy:</b> {route.get('routing_policy', 'deterministic_v1')}"
