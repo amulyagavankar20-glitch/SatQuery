@@ -95,9 +95,9 @@ SatQuery is an ISRO / DoS software problem statement agent for **SAC analysts**.
 | One optical scene + query | LULC pixel mapping & scene classification (`lulc_map`) |
 | One SAR scene + query | SAR backscatter and, when reBEN weights are installed, 19-class BigEarthNet tagging (`sar_map`) |
 | Two dates, same AOI | Change path (`bit_cd` → `vectorize`) |
-| Optical + SAR pair | Fusion path (`coregister` → `fusion_s1s2` → `agreement`) |
+| Optical + SAR pair | Explicit unavailable result until trained fusion weights and inference are supplied |
 
-Configs the gate accepts: **single optical**, **single SAR**, **bi-temporal pair**, **co-registered optical + SAR**. Formats: GeoTIFF / TIFF.
+Configs the gate accepts: **single optical**, **single SAR**, **bi-temporal pair**, and **co-registered optical + SAR**. The current optical/SAR fusion adapter has no trained implementation and reports unavailable. Formats: GeoTIFF / TIFF for analysis uploads; PNG/JPEG can be previewed where the image path supports it.
 
 ## Pipeline
 
@@ -107,7 +107,7 @@ flowchart LR
   I --> R["POST /run<br/>LangGraph"]
   R --> Q["Intent Router<br/>JSON route"]
   Q --> G["Frozen DAG<br/>specialists"]
-  G --> F["Fusion + audit<br/>report"]
+  G --> F["Evidence + honest status<br/>report"]
   F --> J["JobView"]
   J --> UI["Analyze console<br/>poll 2–3s"]
   J --> PG[("Postgres + PostGIS")]
@@ -240,17 +240,17 @@ Dev URLs: API `http://127.0.0.1:8000` · UI `http://127.0.0.1:5173` (CORS locked
 
 ### Docker Compose deployment
 
-Copy `.env.example` to `.env`, set `POSTGRES_PASSWORD` and `JWT_SECRET_KEY`, then run:
+Copy `.env.example` to `.env` for local development, or run with the Compose development defaults:
 
 ```bash
 docker compose up --build
 ```
 
-Open the console at `http://localhost:8080`. Nginx serves the built frontend and proxies API requests to FastAPI. Compose persists Postgres and job data, mounts `weights/` for optional specialist checkpoints, waits for Postgres, applies Alembic migrations, and starts one API worker. `Models/` is mounted read-only at `/app/models` for the BIT ONNX model and external data. The API is also published at `http://localhost:8000` for direct use.
+Open the console at `http://localhost:8080`. Nginx serves the built frontend and proxies API requests to FastAPI. Compose persists Postgres and job data, mounts `weights/` for optional specialist checkpoints, waits for Postgres, applies Alembic migrations, and starts one API worker. `models/` is mounted read-only at `/app/models` for the BIT ONNX model and external data. The API is also published at `http://localhost:8000` for direct use. The development defaults are only for local use. Before deployment, set `ENVIRONMENT=production`, a unique `JWT_SECRET_KEY` of at least 32 characters, strong Postgres credentials, and TLS at the public reverse proxy.
 
 ### Local development
 
-Set `OPENROUTER_API_KEY` in `.env` to enable primary intent routing and final synthesis. It may be left blank to use deterministic routing and labeled local synthesis fallbacks.
+Set `OPENROUTER_API_KEY` in `.env` to enable primary intent routing and final synthesis. It may be left blank to use deterministic routing and labeled local synthesis fallbacks. VLM-backed final answers cannot be verified without this credential.
 
 Local PostgreSQL with PostGIS on `5432` is the native development path. To run only the Compose database, its host port defaults to `5433`:
 
@@ -345,6 +345,10 @@ projects  1:N  jobs
 | `CORS_ORIGINS` | Vite `5173` | Analyze UI origin list |
 | `JOB_STORAGE_PATH` | `data/jobs` | Raster + artifact root |
 | `DEFAULT_SRID` | `4326` | WGS84 |
+| `JWT_SECRET_KEY` | development-only local default | Required in production; use at least 32 unique characters |
+| `MAX_UPLOAD_FILE_BYTES` / `MAX_UPLOAD_TOTAL_BYTES` | 100 MiB / 250 MiB | Per-file and per-request upload ceilings |
+| `MAX_UPLOAD_FILES` | `4` | Maximum files in one upload |
+| `RATE_LIMIT_REQUESTS` / `RATE_LIMIT_WINDOW_SECONDS` | `120` / `60` | Per-client general API request window; auth, upload, and run have lower limits |
 
 Full field list: [`.env.example`](./.env.example). Schema detail: [`docs/database_architecture.md`](./docs/database_architecture.md).
 
@@ -356,6 +360,8 @@ Base URL (dev): `http://127.0.0.1:8000`
 |---|---|---|
 | `GET` | `/health` | API, OpenRouter configuration, Postgres and specialist readiness |
 | `GET` | `/models` | Router and specialist readiness |
+| `POST` | `/api/v1/auth/register` / `/login` | Create account / establish a session cookie |
+| `POST` | `/api/v1/auth/logout` | Clear the session cookie |
 | `POST` | `/ingest` | Multipart GeoTIFF → `ingested` |
 | `POST` | `/run` | Start the frozen graph → `202 running` |
 | `POST` | `/route` | Planner only; Analyze does not need it |
@@ -372,6 +378,12 @@ Job status machine: `ingested` → `running` → `completed` | `failed` | `refus
 > JobView never returns local filesystem paths. Artifacts are API URLs (`/jobs/{id}/artifacts/...`). Extra JSON keys are ignored by the UI; missing required keys are a backend bug.
 
 Canonical schema: [`docs/api-spec.md`](./docs/api-spec.md).
+
+## Security and current model limits
+
+Production job creation and job/artifact access require a signed-in account. Job records carry an owner id, and requests for another account's job return 404. Development mode permits unauthenticated local calls. Uploaded files are extension and content checked, stored under generated job-specific names, and bounded by the configured count and byte limits. Rate limits are in-memory per API process; keep the Compose API at one worker or enforce shared limits at the edge when scaling out.
+
+Model availability is explicit. BIT works only when its ONNX model and external data are present. SAR class tags require the separately downloaded reBEN weights; VV/VH scene statistics require two polarization bands. Object detection is unavailable without Ultralytics and a configured EO checkpoint. Optical/SAR fusion and agreement are unavailable because there is no trained fusion implementation. Geographic area calculations require `pyproj`; when unavailable the API returns pixel counts/percentages without square-meter values. These are runtime limitations, not successful empty results.
 
 ## Repository map
 
