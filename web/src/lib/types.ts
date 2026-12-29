@@ -32,7 +32,7 @@ export type SceneSlot = {
   date: string | null;
   bands: number | null;
   gsd?: string | null;
-  bounds: BBox | null;
+  bounds: BBox;
   previewUrl: string;
   objectPos?: string;
   file?: File;
@@ -65,7 +65,7 @@ export type AssistantTurn = {
   answer?: string;
   confidence?: "Low" | "Medium" | "High";
   jobId: string;
-  bounds: BBox | null;
+  bounds: BBox;
   opticalUrl: string | null;
   sarUrl: string | null;
   vvUrl?: string | null;

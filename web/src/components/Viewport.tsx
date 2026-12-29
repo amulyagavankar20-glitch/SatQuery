@@ -4,7 +4,6 @@ import { Kbd } from "@/components/Kbd";
 import { downloadExport } from "@/lib/api";
 import { LAYER_LABELS } from "@/lib/constants";
 import { downloadGeoJSON, downloadSceneRasters } from "@/lib/exports";
-import { sanitizeBounds } from "@/lib/geo";
 import { fitLatestMap } from "@/lib/map-registry";
 import type { AssistantTurn, LayerId } from "@/lib/types";
 import { cn } from "@/lib/utils";
@@ -56,7 +55,7 @@ export function Viewport() {
     return () => document.removeEventListener("mousedown", onDoc);
   }, [panel]);
 
-  if (!hasScene || !t1) {
+  if (!hasScene || !base) {
     return (
       <div className="flex h-full items-center justify-center p-6">
         <button
@@ -70,45 +69,21 @@ export function Viewport() {
     );
   }
 
-  // If T2 tab selected but no T2 image is loaded yet
-  if (activeSlot === "T2" && !t2) {
-    return (
-      <div className="flex h-full flex-col items-center justify-center p-6 text-center">
-        <div className="sq-glass flex max-w-md flex-col items-center gap-3 rounded-2xl border border-white/10 p-8 shadow-2xl backdrop-blur-xl bg-surface/60">
-          <div className="flex size-12 items-center justify-center rounded-full bg-primary/10 text-primary border border-primary/20">
-            <span className="font-mono font-bold text-base">T2</span>
-          </div>
-          <h3 className="font-mono text-base font-semibold text-ink">T2 Not Loaded</h3>
-          <p className="text-[13px] text-mute leading-relaxed">
-            Upload or attach a second GeoTIFF image to establish a temporal pair and enable bi-temporal change detection analysis.
-          </p>
-          <button
-            type="button"
-            onClick={openFilePicker}
-            className="mt-2 inline-flex items-center gap-2 rounded-lg bg-primary px-4 py-2 font-mono text-[12px] font-semibold text-black transition-all hover:bg-primary/90 shadow-md active:scale-95"
-          >
-            Upload T2 Image
-          </button>
-        </div>
-      </div>
-    );
-  }
-
   const opticalUrl =
     base.modality === "OPTICAL"
-      ? (base.previewUrl || latest?.opticalUrl || null)
-      : (layers.optical ? (base.previewUrl || latest?.opticalUrl || slots.find((s) => s.modality === "OPTICAL")?.previewUrl || null) : null);
+      ? (activeSlot === "T1" ? (completed?.opticalUrl ?? base.previewUrl) : base.previewUrl)
+      : null;
 
   let sarUrl =
     base.modality === "SAR"
-      ? (base.previewUrl || (latest?.sarUrl ?? null))
-      : (layers.sar && hasSar ? (slots.find((s) => s.modality === "SAR")?.previewUrl ?? latest?.sarUrl ?? null) : null);
+      ? base.previewUrl
+      : (completed?.sarUrl ?? slots.find((s) => s.modality === "SAR")?.previewUrl ?? null);
 
-  if (hasSar && latest && base.modality === "SAR") {
-    if (sarMode === "vv" && latest.vvUrl) sarUrl = latest.vvUrl;
-    else if (sarMode === "vh" && latest.vhUrl) sarUrl = latest.vhUrl;
-    else if (sarMode === "overlay" && latest.overlayUrl) sarUrl = latest.overlayUrl;
-    else if (sarMode === "composite" && latest.sarUrl) sarUrl = latest.sarUrl;
+  if (hasSar && completed) {
+    if (sarMode === "vv" && completed.vvUrl) sarUrl = completed.vvUrl;
+    else if (sarMode === "vh" && completed.vhUrl) sarUrl = completed.vhUrl;
+    else if (sarMode === "overlay" && completed.overlayUrl) sarUrl = completed.overlayUrl;
+    else if (sarMode === "composite" && completed.sarUrl) sarUrl = completed.sarUrl;
   }
 
   const wipeUrl = wipe && t2 ? t2.previewUrl : null;
@@ -134,35 +109,22 @@ export function Viewport() {
     toast("Upload a GeoTIFF to export the raster", "bad");
   };
 
-  const sceneBounds = sanitizeBounds(base.bounds ?? completed?.bounds);
-
   return (
     <div className="relative h-full min-h-0">
-      {sceneBounds ? (
-        <Suspense fallback={<ViewportLoader />}>
-          <MapEvidence
-            bounds={sceneBounds}
-            opticalUrl={opticalUrl}
-            sarUrl={sarUrl}
-            wipeUrl={wipeUrl}
-            overlays={completed?.overlays}
-            layers={layers}
-            hasSar={hasSar}
-            t1Date={t1?.date}
-            t2Date={t2?.date}
-            fill
-          />
-        </Suspense>
-      ) : (
-        <div className="flex h-full flex-col items-center justify-center gap-4 px-8 text-center">
-          {(opticalUrl ?? sarUrl) && (
-            <img src={opticalUrl ?? sarUrl ?? undefined} alt="Unreferenced satellite image" className="max-h-[70%] max-w-full object-contain" />
-          )}
-          <p className="max-w-sm text-sm leading-relaxed text-mute">
-            Map location is unavailable because the imagery has no verified geographic bounds. Geographic overlays are hidden; the image remains available in pixel space.
-          </p>
-        </div>
-      )}
+      <Suspense fallback={<ViewportLoader />}>
+        <MapEvidence
+          bounds={completed?.bounds ?? base.bounds}
+          opticalUrl={opticalUrl}
+          sarUrl={sarUrl}
+          wipeUrl={wipeUrl}
+          overlays={completed?.overlays}
+          layers={layers}
+          hasSar={hasSar}
+          t1Date={t1?.date}
+          t2Date={t2?.date}
+          fill
+        />
+      </Suspense>
 
       {hasSar && completed?.jobId ? (
         <div className="absolute top-3 left-3 z-20">
@@ -233,23 +195,8 @@ export function Viewport() {
                   {group.ids.map((id) => {
                     const layer = LAYER_LABELS.find((l) => l.id === id);
                     if (!layer) return null;
-                    const hasOptical = slots.some((s) => s.modality === "OPTICAL");
-                    const hasSarSlot = slots.some((s) => s.modality === "SAR");
-                    const isSarActive = base.modality === "SAR";
-
-                    let disabled = false;
-                    let on = false;
-
-                    if (id === "optical") {
-                      disabled = !hasOptical;
-                      on = layers.optical && !disabled && (!isSarActive || hasOptical);
-                    } else if (id === "sar") {
-                      disabled = !hasSarSlot && !hasSar;
-                      on = layers.sar && !disabled && (isSarActive || hasSarSlot);
-                    } else {
-                      on = layers[id];
-                    }
-
+                    const disabled = id === "sar" && !hasSar;
+                    const on = layers[id] && !disabled;
                     return (
                       <li key={id}>
                         <button

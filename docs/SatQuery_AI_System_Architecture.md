@@ -1,12 +1,6 @@
 # SatQuery AI — Complete System Architecture & Technical Design
 
 **Project:** SIH26167 — SatQuery AI  
-
-> **Status:** This document contains earlier proposal material and is not an
-> authoritative description of the current runtime. Model and orchestration
-> claims below may be stale. Use [Current Architecture](./CURRENT_ARCHITECTURE.md)
-> for implemented paths, model provenance, and capability enforcement.
-
 **Document Type:** Master System Architecture & Technical Specification  
 **System Classification:** Natural-Language Remote-Sensing Intelligence System  
 **Status:** Authoritative Architecture Reference (Current Baseline vs. Target State)  

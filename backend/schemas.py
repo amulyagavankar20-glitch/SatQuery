@@ -39,18 +39,16 @@ class RouterInputMode(str, Enum):
     OPTICAL_SAR = "OPTICAL_SAR"
 
 class RouterTool(str, Enum):
+    GEOGROUND_ANALYZE = "geoground_analyze"
+    SARCHAT_VQA = "sarchat_vqa"
+    BIT_ANALYZE = "bit_analyze"
     GEOSPATIAL_VALIDATOR = "geospatial_validator"
-    SAR_MAP = "sar_map"
-    LULC_MAP = "lulc_map"
+    GEOCHAT_VQA = "geochat_vqa"
+    GEOCHAT_DESCRIBE = "geochat_describe"
     BIT_CD = "bit_cd"
     FUSION_S1S2 = "fusion_s1s2"
+    MOBILESAM = "mobilesam"
     VECTORIZER = "vectorizer"
-    PREPROCESS = "preprocess"
-    YOLO_DETECTOR = "yolo_detector"
-    ALIGN = "align"
-    COREGISTER = "coregister"
-    AGREEMENT = "agreement"
-    VECTORIZE = "vectorize"
 
 
 # ---------------------------------------------------------------------------
@@ -219,7 +217,7 @@ class AssetResponse(BaseModel):
 # Tool Registry & Tool Run Schemas
 # ---------------------------------------------------------------------------
 class ToolRegistryBase(BaseModel):
-    tool_id: str = Field(..., max_length=64, description="Unique identifier (e.g., sar_map, lulc_map, bit_cd)")
+    tool_id: str = Field(..., max_length=64, description="Unique identifier (e.g., geochat_vqa, bit_cd)")
     name: str = Field(..., max_length=255)
     tool_type: str = Field(..., max_length=64, description="VLM, CHANGE_DETECTOR, SEGMENTATION, FUSION, UTILITY")
     model_name: str | None = Field(None, max_length=128)
@@ -400,9 +398,6 @@ class JobCreate(BaseModel):
     query: str = Field(..., min_length=1, description="Natural language satellite query")
     input_mode: str | None = Field(None, description="SINGLE_OPTICAL, BI_TEMPORAL_OPTICAL, OPTICAL_SAR. Inferred from ingest when job_id is set.")
     task: str = Field(default="UNROUTED", description="SINGLE_VQA, CHANGE_VQA, GROUNDING, OPTICAL_SAR_FUSION. Qwen overwrites this during /run.")
-    active_slot: str | None = Field(None, description="'T1' or 'T2' active scene slot")
-    mode: str | None = Field(None, description="'single_scene' or 'pair'")
-    active_filename: str | None = Field(None, description="Filename of the active asset")
     route_json: dict[str, Any] | None = None
 
 
@@ -436,33 +431,6 @@ class JobResponse(BaseModel):
     outputs: list[OutputResponse] = Field(default_factory=list)
     traces: list[TraceResponse] = Field(default_factory=list)
     spatial_features: list[SpatialFeatureResponse] = Field(default_factory=list)
-    analysis_objects: list["AnalysisObject"] = Field(default_factory=list)
-
-
-# ---------------------------------------------------------------------------
-# AnalysisObject Schema (§8 - Consolidated Architecture)
-# ---------------------------------------------------------------------------
-class AnalysisObject(BaseModel):
-    """
-    Standardized spatial object abstraction bridging specialist models,
-    spatial validation, PostGIS records, MapLibre UI overlays, and language grounding.
-    """
-    object_id: str = Field(..., description="Unique identifier for the detected/segmented object")
-    target: str = Field(..., description="Semantic target class or object name")
-    modality: str | None = Field(None, description="Sensor modality: OPTICAL, SAR, or MULTIMODAL")
-    sensor: str | None = Field(None, description="Source satellite sensor (e.g. Sentinel-2, Sentinel-1)")
-    scene_id: str | None = Field(None, description="Associated scene identifier")
-    asset_id: str | None = Field(None, description="Associated raster asset identifier")
-    mask_path: str | None = Field(None, description="Local or relative path to raster mask if available")
-    geometry: dict[str, Any] | None = Field(None, description="GeoJSON geometry object")
-    bbox: list[float] | None = Field(None, description="Bounding box [min_lon, min_lat, max_lon, max_lat] in WGS84")
-    centroid: list[float] | None = Field(None, description="Center coordinate [lon, lat] in WGS84")
-    label: str = Field(..., description="Human-readable label / class name")
-    confidence: float | None = Field(None, ge=0.0, le=1.0, description="Model prediction confidence score")
-    source_model: str | None = Field(None, description="Name of the specialist model producing the object")
-    provenance: dict[str, Any] = Field(default_factory=dict, description="Detailed trace and metadata provenance")
-    area_m2: float | None = Field(None, description="Calculated area in square meters")
-    properties: dict[str, Any] = Field(default_factory=dict, description="Additional domain or detection properties")
 
 
 # ---------------------------------------------------------------------------
@@ -477,7 +445,7 @@ class JobAnswer(BaseModel):
 
 class JobAssetView(BaseModel):
     filename: str
-    modality: str | None = None
+    modality: str
     sensor: str | None = None
     bounds_wgs84: list[float] | None = None
     preview_url: str | None = None
@@ -512,6 +480,13 @@ class JobLulcView(BaseModel):
     scene_tags: list[JobLulcTag] = Field(default_factory=list)
 
 
+class BBoxIngestRequest(BaseModel):
+    bbox: list[float] = Field(..., description="[west, south, east, north] in EPSG:4326")
+    query: str = Field(default="", description="Optional query text")
+    sensor: str = Field(default="Sentinel-2", description="Sensor name")
+    max_cloud_cover: float = Field(default=30.0, description="Max cloud cover percentage filter")
+
+
 class JobView(BaseModel):
     """Canonical document for GET /jobs/{id}. UI Zod schema must match."""
 
@@ -525,7 +500,6 @@ class JobView(BaseModel):
     answer: JobAnswer | None = None
     assets: list[JobAssetView] = Field(default_factory=list)
     overlays: list[JobOverlay] = Field(default_factory=list)
-    analysis_objects: list[AnalysisObject] = Field(default_factory=list)
     traces: list[JobTraceView] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
     errors: list[str] = Field(default_factory=list)

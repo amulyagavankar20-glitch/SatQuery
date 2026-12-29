@@ -6,8 +6,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 import sys
-from backend.logger import logging
-from backend.exceptions import CustomException
+from src.logger import logging
+from src.exception import CustomException
 
 from geoalchemy2.elements import WKBElement
 from geoalchemy2.shape import from_shape, to_shape

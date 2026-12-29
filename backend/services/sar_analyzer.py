@@ -36,14 +36,10 @@ def compute_sar_scene_statistics(tif_path: str | Path) -> dict[str, Any]:
 
     with rasterio.open(path) as src:
         arr = src.read()
-        has_georef = src.crs is not None and not getattr(src.transform, "is_identity", False)
-        crs_str = src.crs.to_string() if has_georef else None
-        bounds = list(src.bounds) if has_georef else None
-        transform = list(src.transform) if has_georef else None
+        crs_str = src.crs.to_string() if src.crs else "EPSG:4326"
+        bounds = list(src.bounds)
+        transform = list(src.transform)
         width, height = src.width, src.height
-
-    if arr.shape[0] < 2:
-        raise ValueError("SAR backscatter statistics require both VV and VH bands.")
 
     total_pixels = width * height
     if total_pixels == 0:
@@ -88,9 +84,8 @@ def compute_sar_scene_statistics(tif_path: str | Path) -> dict[str, Any]:
     other_pct = round(max(0.0, 100.0 - (water_pct + urban_pct + veg_pct)), 1)
 
     # Centroid
-    centroid = None
-    if bounds:
-        centroid = [round((bounds[0] + bounds[2]) / 2.0, 6), round((bounds[1] + bounds[3]) / 2.0, 6)]
+    cx = (bounds[0] + bounds[2]) / 2.0
+    cy = (bounds[1] + bounds[3]) / 2.0
 
     return {
         "urban_percent": urban_pct,
@@ -110,17 +105,17 @@ def compute_sar_scene_statistics(tif_path: str | Path) -> dict[str, Any]:
         "height": height,
         "crs": crs_str,
         "bounds": bounds,
-        "centroid": centroid,
+        "centroid": [round(cx, 6), round(cy, 6)],
         "transform": transform,
     }
 
 
-def parse_sar_detections(
+def parse_sarchat_detections(
     model_output: str,
     tif_path: str | Path | None = None,
 ) -> list[dict[str, Any]]:
     """
-    Parses SAR bounding box tokens from model output (format: {<ymin><xmin><ymax><xmax>}
+    Parses SARChat bounding box tokens from model output (format: {<ymin><xmin><ymax><xmax>}
     scaled on 0..1000 coordinate grid) and derives geographic and image-space coordinates.
     """
     detections: list[dict[str, Any]] = []
@@ -333,17 +328,6 @@ def format_rich_sar_answer(
         sections.append(f"• **Water / Smooth Surfaces**: {water}% (low specular reflection)")
         sections.append(f"• **Vegetation / Rough Terrain**: {veg}% (cross-pol volume scattering)")
         sections.append(f"• **Open Terrain / Other**: {other}%")
-
-        if any(w in q_lower for w in ["highlight", "segment", "isolate", "outline", "where is", "locate", "mask", "show on map", "visualize"]):
-            if "water" in q_lower:
-                sections.append(
-                    f"\n• **Water Highlighting Note**: Surface water accounts for approximately **{water}%** of the scene based on specular radar backscatter (VV < -17.5 dB, VH < -22 dB). "
-                    "However, calibrated scene-level SAR radiometric thresholding provides coverage proportions rather than vector segmentation boundaries; no artificial polygon mask is fabricated."
-                )
-            elif "built" in q_lower or "urban" in q_lower:
-                sections.append(
-                    f"\n• **Urban Highlighting Note**: Built-up infrastructure accounts for approximately **{urban}%** of the scene based on double-bounce radar backscatter."
-                )
 
     # Section 4: Geospatial Context
     if scene_statistics and scene_statistics.get("crs"):

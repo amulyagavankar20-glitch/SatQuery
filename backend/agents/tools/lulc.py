@@ -18,7 +18,6 @@ from PIL import Image
 
 from backend.config import settings
 from .base import BaseTool
-from backend.logger import logging
 
 DW_CLASSES: tuple[str, ...] = (
     "water",
@@ -102,217 +101,92 @@ def _s2_nine_from_raster(path: Path) -> np.ndarray | None:
         return None
 
 
-def _read_raster_with_meta(path: str) -> tuple[np.ndarray, dict[str, Any], dict[str, np.ndarray]]:
-    """
-    Read raster with georeferencing metadata and extracted spectral bands.
-    Returns: (rgb_array, meta_dict, band_dict)
-    """
+def _open_rgb(path: str) -> tuple[np.ndarray, np.ndarray | None]:
     p = Path(path)
-    meta: dict[str, Any] = {
-        "filename": p.name,
-        "crs": None,
-        "transform": None,
-        "width": 0,
-        "height": 0,
-        "bounds_wgs84": None,
-        "is_geotiff": False,
-        "band_count": 0,
-    }
-    bands: dict[str, np.ndarray] = {}
     if not p.is_file():
         raise FileNotFoundError(path)
     suffix = p.suffix.lower()
+    nir: np.ndarray | None = None
     if suffix in {".tif", ".tiff"}:
         try:
             import rasterio
-            from rasterio.warp import transform_bounds
 
             with rasterio.open(p) as src:
                 count = src.count
-                meta["band_count"] = count
-                meta["crs"] = src.crs
-                meta["transform"] = src.transform
-                meta["width"] = src.width
-                meta["height"] = src.height
-                meta["is_geotiff"] = True
-                try:
-                    if src.crs and not getattr(src.transform, "is_identity", False):
-                        b = list(transform_bounds(src.crs, "EPSG:4326", *src.bounds))
-                        if len(b) == 4 and -180 <= b[0] <= 180 and -90 <= b[1] <= 90 and -180 <= b[2] <= 180 and -90 <= b[3] <= 90:
-                            meta["bounds_wgs84"] = b
-                        else:
-                            meta["bounds_wgs84"] = None
-                    else:
-                        meta["bounds_wgs84"] = None
-                except Exception:
-                    meta["bounds_wgs84"] = None
-
-                raw_bands = src.read(list(range(1, count + 1))).astype(np.float32)
-                # Auto-scale reflectance to [0.0, 1.0]
-                max_val = float(raw_bands.max()) if raw_bands.size else 1.0
-                if max_val > 1.5:
-                    scale = 65535.0 if max_val > 255.0 else 255.0
-                    raw_bands = np.clip(raw_bands / scale, 0.0, 1.0)
-
                 if count >= 4:
-                    # Standard 4-band Sentinel-2 order: B2=Blue, B3=Green, B4=Red, B8=NIR
-                    bands["blue"] = raw_bands[0]
-                    bands["green"] = raw_bands[1]
-                    bands["red"] = raw_bands[2]
-                    bands["nir"] = raw_bands[3]
-                    # True color RGB composite: R=B4(index 2), G=B3(index 1), B=B2(index 0)
-                    rgb = np.stack([raw_bands[2], raw_bands[1], raw_bands[0]], axis=-1)
-                    return rgb, meta, bands
-                elif count == 3:
-                    # Standard 3-band RGB order: R, G, B
-                    bands["red"] = raw_bands[0]
-                    bands["green"] = raw_bands[1]
-                    bands["blue"] = raw_bands[2]
-                    rgb = np.stack([raw_bands[0], raw_bands[1], raw_bands[2]], axis=-1)
-                    return rgb, meta, bands
+                    raw = src.read([1, 2, 3, 4]).astype(np.float32)
+                    max_val = 65535.0 if raw.max() > 255 else 255.0
+                    raw = np.clip(raw / max_val, 0.0, 1.0)
+                    rgb = np.transpose(raw[:3], (1, 2, 0))
+                    nir = raw[3]
+                    return rgb, nir
                 else:
-                    gray = raw_bands[0]
-                    bands["gray"] = gray
-                    rgb = np.stack([gray, gray, gray], axis=-1)
-                    return rgb, meta, bands
-        except Exception as exc:
-            logging.warning("[LULC] Real GeoTIFF metadata read failed: %s", exc)
-
+                    count_read = min(count, 3)
+                    arr = src.read(list(range(1, count_read + 1)))
+                    arr = np.transpose(arr, (1, 2, 0)).astype(np.float32)
+                    return _rgb_from_stack(arr), None
+        except Exception:
+            pass
     img = Image.open(p).convert("RGB")
     max_side = 512
     if max(img.size) > max_side:
         img.thumbnail((max_side, max_side), Image.Resampling.BILINEAR)
-    meta["width"], meta["height"] = img.size
-    meta["band_count"] = 3
-    rgb = np.asarray(img, dtype=np.float32) / 255.0
-    bands["red"] = rgb[:, :, 0]
-    bands["green"] = rgb[:, :, 1]
-    bands["blue"] = rgb[:, :, 2]
-    return rgb, meta, bands
+    return np.asarray(img, dtype=np.float32) / 255.0, None
 
 
-def _classify_optical_scene(
-    rgb: np.ndarray,
-    bands: dict[str, np.ndarray],
-    meta: dict[str, Any],
-) -> tuple[np.ndarray, str]:
-    """
-    Perform pixel-level 9-class land-cover classification.
-    Returns: (labels_2d_array, backend_name)
-    """
-    # Case 1: 4-band multispectral (with NIR)
-    if "nir" in bands and "green" in bands and "red" in bands:
-        blue = bands.get("blue", rgb[:, :, 2] if rgb.ndim == 3 else np.zeros_like(bands["green"]))
-        green = bands["green"]
-        red = bands["red"]
-        nir = bands["nir"]
+def _spectral_labels(rgb: np.ndarray, nir: np.ndarray | None = None) -> np.ndarray:
+    """9-class land cover map from RGB and optional NIR band."""
+    r, g, b = rgb[:, :, 0], rgb[:, :, 1], rgb[:, :, 2]
+    bright = (r + g + b) / 3.0
+    labels = np.full(r.shape, 7, dtype=np.uint8)  # Default: Bare soil / dry terrain
 
-        ndwi = (green - nir) / (green + nir + 1e-6)
-        ndvi = (nir - red) / (nir + red + 1e-6)
-        bright = (red + green + blue) / 3.0
-
-        labels = np.full(red.shape, 7, dtype=np.uint8)  # default: bare / open terrain
-
-        # Water: NDWI > 0, NIR absorbed (NIR < Green), NDVI low
-        raw_water = (ndwi > 0.0) & (nir < 0.22) & (nir < green) & (ndvi < 0.12)
-        try:
-            from scipy.ndimage import label as _scipy_label
-
-            labeled_w, num_w = _scipy_label(raw_water)
-            water = np.zeros_like(raw_water)
-            for i in range(1, num_w + 1):
-                if np.count_nonzero(labeled_w == i) >= 20:
-                    water[labeled_w == i] = True
-        except Exception:
-            water = raw_water
-
-        labels[water] = 0
-
-        # Dense vegetation (Trees)
-        dense_veg = (ndvi > 0.45) & ~water
-        labels[dense_veg] = 1
-
-        # Crops / cultivated
-        crops = (ndvi > 0.28) & (ndvi <= 0.45) & ~water
-        labels[crops] = 4
-
-        # Grass / open vegetation
-        grass = (ndvi > 0.15) & (ndvi <= 0.28) & (nir > red) & ~water
-        labels[grass] = 2
-
-        # Built-up / Urban: high brightness, low NDVI, low NDWI
-        built = (bright > 0.12) & (ndvi < 0.18) & (ndwi < -0.05) & ~water
-        labels[built] = 6
-
-        return labels, "optical_multispectral_ndwi"
-
-    # Case 2: 3-band Visible RGB only (NIR unavailable)
-    red = bands.get("red", rgb[:, :, 0])
-    green = bands.get("green", rgb[:, :, 1])
-    blue = bands.get("blue", rgb[:, :, 2])
-
-    bright = (red + green + blue) / 3.0
-    greenness = 2.0 * green - red - blue
-    ndti = (blue - red) / (blue + red + 1e-6)
-
-    # Compute local spatial texture/gradients (built-up has high texture, water is smooth)
-    try:
-        from scipy.ndimage import sobel
-        grad_r = np.hypot(sobel(red, axis=0), sobel(red, axis=1))
-        grad_g = np.hypot(sobel(green, axis=0), sobel(green, axis=1))
-        grad_b = np.hypot(sobel(blue, axis=0), sobel(blue, axis=1))
-        texture = (grad_r + grad_g + grad_b) / 3.0
-    except Exception:
-        texture = np.zeros_like(red)
-
-    is_grayscale = bool(np.max(np.abs(red - green)) < 0.005 and np.max(np.abs(green - blue)) < 0.005)
-    labels = np.full(red.shape, 7, dtype=np.uint8)  # default: bare / open soil
-
-    # Water detection:
-    if is_grayscale:
-        # Grayscale panchromatic / SAR converted: water is dark, smooth, low texture
-        raw_water = (bright < 0.18) & (texture < 0.08)
+    # 1. Vegetation Detection
+    if nir is not None:
+        ndvi = (nir - r) / (nir + r + 1e-6)
+        veg = ndvi > 0.15
+        trees = ndvi > 0.45
+        crops = (ndvi > 0.28) & ~trees
+        grass = veg & ~trees & ~crops
     else:
-        # 1. Clear / blue-dominant water
-        clear_water = ((blue >= green) | (ndti > 0.05)) & (blue > red) & (bright < 0.55)
-        # 2. Inland / turbid / reservoir water (greenish-khaki hue, g ~ r > b, low texture, low saturation)
-        turbid_water = (
-            (green >= 0.90 * red)
-            & (blue >= 0.65 * red)
-            & (red - green < 0.08)
-            & (texture < 0.16)
-            & (bright > 0.18)
-            & (bright < 0.75)
-            & (greenness > -0.08)
-            & (greenness < 0.22)
-        )
-        raw_water = clear_water | turbid_water
+        # Greenness index
+        greenness = 2.0 * g - r - b
+        g_ratio = g / (r + 1e-6)
+        veg = (greenness > 0.015) & (g > r * 0.96) & (g > b * 0.94)
+        trees = (greenness > 0.14) | (g_ratio > 1.22)
+        crops = (greenness > 0.06) & ~trees
+        grass = veg & ~trees & ~crops
 
-    try:
-        from scipy.ndimage import binary_opening, label as _scipy_label
+    labels[trees] = 1   # Trees
+    labels[crops] = 4   # Crops
+    labels[grass] = 2   # Grass / sparse vegetation
 
-        opened_water = binary_opening(raw_water, structure=np.ones((3, 3)))
-        labeled_w, num_w = _scipy_label(opened_water)
-        water = np.zeros_like(raw_water)
-        for i in range(1, num_w + 1):
-            if np.count_nonzero(labeled_w == i) >= 40:
-                water[labeled_w == i] = True
-    except Exception:
-        water = raw_water
+    shrub = veg & (bright < 0.25) & ~trees & ~crops & ~grass
+    labels[shrub] = 5
 
-    labels[water] = 0
+    # 2. Water & Flooded Vegetation
+    ndwi = (g - r) / (g + r + 1e-6)
+    water = ((ndwi > 0.12) & ~veg & (bright < 0.40)) | ((b > r + 0.08) & (b >= g) & (bright < 0.35) & ~veg)
+    turbid = (np.abs(r - g) < 0.03) & ((r - b) > 0.05) & (bright > 0.3) & (bright < 0.55) & ~veg
+    if nir is not None:
+        mndwi = (g - nir) / (g + nir + 1e-6)
+        water = water | ((mndwi > 0.05) & (nir < 0.15) & ~veg)
 
-    # Vegetation:
-    veg = (greenness > 0.06) & (green > red) & (green > blue) & ~water
-    labels[veg & (greenness > 0.25)] = 1  # trees
-    labels[veg & (greenness <= 0.25) & (greenness > 0.12)] = 4  # crops
-    labels[veg & (greenness <= 0.12)] = 2  # grass
+    labels[water] = 0   # Water
+    labels[water & veg] = 3  # Flooded vegetation
 
-    # Built-up: distinct edge texture/structures and roofs, not smooth water or soil
-    built = ((texture > 0.18) | ((bright > 0.40) & (texture > 0.12))) & (greenness < 0.05) & ~water & ~veg
-    labels[built] = 6
+    # 3. Built-up (Urban/Commercial structures)
+    # Require distinct urban neutral signature without NIR vegetation reflection or uniform open soil/sand
+    built = (bright > 0.48) & (bright < 0.82) & (np.abs(r - g) < 0.03) & (np.abs(g - b) < 0.03) & ~veg & ~water
+    if nir is not None:
+        built = built & (nir < 0.30)
+    labels[built] = 6   # Built-up
 
-    return labels, "optical_rgb_heuristic"
+    # 4. Snow & Ice
+    # Require bright white AND distinct blue-heavy tint to avoid mistaking salt flats / white sand for snow
+    snow = (bright > 0.88) & (b > r + 0.10) & (b > g + 0.05) & ~veg & ~water
+    labels[snow] = 8   # Snow and ice
+
+    return labels
 
 
 def _fractions(labels: np.ndarray) -> dict[str, float]:
@@ -322,396 +196,44 @@ def _fractions(labels: np.ndarray) -> dict[str, float]:
         out[name] = float(np.count_nonzero(labels == i)) / n if n else 0.0
     return out
 
-CLASS_METADATA: dict[str, dict[str, Any]] = {
-    "water": {
-        "title": "Surface Water Extent",
-        "kind": "water_mask",
-        "fill": "#00a8ff",
-        "stroke": "#00e5ff",
-        "rgba": [0, 168, 255, 180],
-    },
-    "built": {
-        "title": "Built-up / Urban Extent",
-        "kind": "built_mask",
-        "fill": "#e84118",
-        "stroke": "#ff6b6b",
-        "rgba": [232, 65, 24, 180],
-    },
-    "trees": {
-        "title": "Tree Canopy / Forest Extent",
-        "kind": "tree_mask",
-        "fill": "#2ed573",
-        "stroke": "#7bed9f",
-        "rgba": [46, 213, 115, 180],
-    },
-    "grass": {
-        "title": "Grassland / Meadow Extent",
-        "kind": "grass_mask",
-        "fill": "#7bed9f",
-        "stroke": "#2ed573",
-        "rgba": [123, 237, 159, 180],
-    },
-    "crops": {
-        "title": "Agricultural Crops Extent",
-        "kind": "crop_mask",
-        "fill": "#ffa502",
-        "stroke": "#eccc68",
-        "rgba": [255, 165, 2, 180],
-    },
-    "bare": {
-        "title": "Bare Soil / Open Ground Extent",
-        "kind": "bare_mask",
-        "fill": "#f1f2f6",
-        "stroke": "#ced6e0",
-        "rgba": [241, 242, 246, 180],
-    },
-    "flood": {
-        "title": "Flood Inundation Extent",
-        "kind": "flood_mask",
-        "fill": "#0097e6",
-        "stroke": "#00d2d3",
-        "rgba": [0, 151, 230, 200],
-    },
-    "vegetation": {
-        "title": "Combined Vegetation Extent",
-        "kind": "vegetation_mask",
-        "fill": "#2ed573",
-        "stroke": "#7bed9f",
-        "rgba": [46, 213, 115, 180],
-    },
-}
 
-
-def _mask_to_real_geojson(
-    mask: np.ndarray,
-    meta: dict[str, Any],
-    bounds: list[float] | None,
-    kind: str = "water",
-    share: float = 0.0,
-) -> list[dict[str, Any]]:
-    """Convert a binary mask into genuine geographic vector polygons."""
-    if mask.sum() == 0:
+def _mask_to_boxes(mask: np.ndarray, max_boxes: int = 1) -> list[list[float]]:
+    """One axis-aligned box around the mask, in normalized image coords [x0,y0,x1,y1]."""
+    h, w = mask.shape
+    ys, xs = np.where(mask)
+    if ys.size == 0:
         return []
-
-    h, w = mask.shape
-    pct_str = f"{share * 100:.1f}%" if share > 0 else f"{float(np.count_nonzero(mask)) / mask.size * 100:.1f}%"
-    cfg = CLASS_METADATA.get(kind.lower(), {
-        "title": f"{kind.replace('_', ' ').title()} Extent",
-        "kind": f"{kind}_mask",
-        "fill": "#5E8F8A",
-        "stroke": "#5E8F8A",
-        "rgba": [94, 143, 138, 180],
-    })
-
-    has_real_georef = bool(
-        meta.get("is_geotiff")
-        and meta.get("crs") is not None
-        and meta.get("transform") is not None
-        and not getattr(meta.get("transform"), "is_identity", False)
-    )
-
-    # Method A: If we have real GeoTIFF affine transform and CRS
-    if has_real_georef:
-        try:
-            import rasterio.features
-            from rasterio.warp import transform_geom
-            from shapely.geometry import shape, mapping
-            from shapely.ops import unary_union
-
-            transform = meta["transform"]
-            src_crs = meta.get("crs") or "EPSG:4326"
-
-            mask_uint8 = (mask > 0).astype(np.uint8)
-            shapes_gen = list(rasterio.features.shapes(mask_uint8, mask=mask_uint8 == 1, transform=transform))
-
-            polys = []
-            for geom, val in shapes_gen:
-                if val == 1:
-                    s = shape(geom)
-                    if s.is_valid and not s.is_empty and s.area >= 100:  # min 100 m2
-                        polys.append(s)
-
-            if polys:
-                union = unary_union(polys)
-                raw_geojson = mapping(union)
-                if str(src_crs).upper() not in ("EPSG:4326", "WGS84", "OGC:CRS84", "+PROJ=LONGLAT +DATUM=WGS84 +NO_DEFS"):
-                    try:
-                        wgs_geom = transform_geom(src_crs, "EPSG:4326", raw_geojson)
-                    except Exception:
-                        wgs_geom = raw_geojson
-                else:
-                    wgs_geom = raw_geojson
-
-                return [
-                    {
-                        "type": "Feature",
-                        "properties": {
-                            "id": f"{kind}-mask-0",
-                            "kind": cfg["kind"],
-                            "class": kind,
-                            "target_class": kind.upper(),
-                            "fill": cfg["fill"],
-                            "stroke": cfg["stroke"],
-                            "label": f"{cfg['title']} ({pct_str} of AOI)",
-                        },
-                        "geometry": wgs_geom,
-                    }
-                ]
-        except Exception as exc:
-            logging.warning("[LULC] Spatial raster mask vectorization failed: %s", exc)
-
-    # Method B: Vectorize using effective bounding box
-    eff_bounds = meta.get("bounds_wgs84") or bounds
-    if eff_bounds and len(eff_bounds) == 4 and -180 <= eff_bounds[0] <= 180 and -90 <= eff_bounds[1] <= 90:
-        try:
-            import rasterio.features
-            from rasterio.transform import from_bounds
-            from shapely.geometry import shape, mapping
-            from shapely.ops import unary_union
-
-            west, south, east, north = eff_bounds
-            norm_transform = from_bounds(west, south, east, north, w, h)
-            mask_uint8 = (mask > 0).astype(np.uint8)
-            shapes_gen = list(rasterio.features.shapes(mask_uint8, mask=mask_uint8 == 1, transform=norm_transform))
-            polys = [shape(geom) for geom, val in shapes_gen if val == 1 and shape(geom).is_valid]
-            if polys:
-                union = unary_union(polys)
-                return [
-                    {
-                        "type": "Feature",
-                        "properties": {
-                            "id": f"{kind}-mask-0",
-                            "kind": cfg["kind"],
-                            "class": kind,
-                            "target_class": kind.upper(),
-                            "fill": cfg["fill"],
-                            "stroke": cfg["stroke"],
-                            "label": f"{cfg['title']} ({pct_str} of AOI)",
-                        },
-                        "geometry": mapping(union),
-                    }
-                ]
-        except Exception as exc:
-            logging.warning("[LULC] Bounding-box mask vectorization failed: %s", exc)
-
-    return []
+    y0, y1 = float(ys.min()) / h, float(ys.max() + 1) / h
+    x0, x1 = float(xs.min()) / w, float(xs.max() + 1) / w
+    return [[round(x0, 4), round(y0, 4), round(x1, 4), round(y1, 4)]]
 
 
-def _extract_object_detections(
-    mask: np.ndarray,
-    meta: dict[str, Any],
-    bounds: list[float] | None,
-    kind: str = "building",
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """
-    Extracts individual localized object/structure clusters with WGS84 bounding boxes,
-    centroids, estimated footprint areas, and GeoJSON polygon features.
-    """
-    if mask.sum() == 0:
-        return [], []
-
-    detections: list[dict[str, Any]] = []
-    features: list[dict[str, Any]] = []
-    h, w = mask.shape
-
-    has_real_georef = bool(
-        meta.get("is_geotiff")
-        and meta.get("crs") is not None
-        and meta.get("transform") is not None
-        and not getattr(meta.get("transform"), "is_identity", False)
-    )
-
-    if has_real_georef:
-        try:
-            import rasterio.features
-            from rasterio.warp import transform_geom
-            from shapely.geometry import shape, mapping
-
-            transform = meta["transform"]
-            src_crs = meta.get("crs") or "EPSG:4326"
-            
-            try:
-                from scipy.ndimage import binary_closing, binary_opening
-                cleaned = binary_opening(mask > 0, structure=np.ones((3, 3)))
-                cleaned = binary_closing(cleaned, structure=np.ones((5, 5))).astype(np.uint8)
-            except Exception:
-                cleaned = (mask > 0).astype(np.uint8)
-
-            shapes_gen = list(rasterio.features.shapes(cleaned, mask=cleaned == 1, transform=transform))
-
-            polys = []
-            for geom, val in shapes_gen:
-                if val == 1:
-                    s = shape(geom)
-                    if s.is_valid and not s.is_empty and s.area >= 100:
-                        try:
-                            tol = 0.00003 if ("4326" in str(src_crs)) else 1.5
-                            s = s.simplify(tol, preserve_topology=True)
-                        except Exception as exc:
-                            logging.warning(
-                                "[LULC] Object polygon simplification failed: %s",
-                                exc,
-                            )
-                        polys.append(s)
-
-            polys.sort(key=lambda p: p.area, reverse=True)
-
-            for i, s in enumerate(polys[:12], 1):
-                minx, miny, maxx, maxy = s.bounds
-                cx, cy = s.centroid.x, s.centroid.y
-                raw_geom = mapping(s)
-
-                if str(src_crs).upper() not in ("EPSG:4326", "WGS84", "OGC:CRS84", "+PROJ=LONGLAT +DATUM=WGS84 +NO_DEFS"):
-                    try:
-                        wgs_geom = transform_geom(src_crs, "EPSG:4326", raw_geom)
-                        wgs_s = shape(wgs_geom)
-                        w_minx, w_miny, w_maxx, w_maxy = wgs_s.bounds
-                        w_cx, w_cy = wgs_s.centroid.x, wgs_s.centroid.y
-                    except Exception:
-                        wgs_geom = raw_geom
-                        w_minx, w_miny, w_maxx, w_maxy = minx, miny, maxx, maxy
-                        w_cx, w_cy = cx, cy
-                else:
-                    wgs_geom = raw_geom
-                    w_minx, w_miny, w_maxx, w_maxy = minx, miny, maxx, maxy
-                    w_cx, w_cy = cx, cy
-
-                from rasterio.crs import CRS
-                raster_crs = CRS.from_user_input(src_crs)
-                area_m2 = None
-                if raster_crs.is_geographic:
-                    try:
-                        from pyproj import Geod
-                        area_m2 = round(abs(Geod(ellps="WGS84").geometry_area_perimeter(shape(wgs_geom))[0]), 1)
-                    except ImportError:
-                        area_m2 = None
-                else:
-                    unit_factor = raster_crs.axis_info[0].unit_conversion_factor or 1.0
-                    area_m2 = round(s.area * unit_factor**2, 1)
-
-                det_id = f"det_{kind}_{i}"
-                detection = {
-                    "id": det_id,
-                    "type": f"{kind}_cluster",
-                    "bbox_wgs84": [round(w_minx, 6), round(w_miny, 6), round(w_maxx, 6), round(w_maxy, 6)],
-                    "centroid_wgs84": [round(w_cx, 6), round(w_cy, 6)],
-                    "pixel_count": int(round(s.area / max(abs(transform.a * transform.e - transform.b * transform.d), 1e-12))),
-                    "image_position": "center",
-                }
-                if area_m2 is not None:
-                    detection["area_m2"] = area_m2
-                detections.append(detection)
-                features.append({
-                    "type": "Feature",
-                    "properties": {
-                        "id": det_id,
-                        "feature_type": "DETECTION",
-                        "kind": "grounding",
-                        "class": kind,
-                        "label": f"{kind.replace('_', ' ').title()} Cluster #{i}" + (f" (~{area_m2:,.0f} m²)" if area_m2 is not None else ""),
-                        "fill": "#00f0ff" if kind == "water" else ("#ff4757" if kind == "built" else "#2ed573"),
-                        "stroke": "#00f0ff" if kind == "water" else ("#ff6b81" if kind == "built" else "#2ed573"),
-                    },
-                    "geometry": wgs_geom,
-                })
-        except Exception as exc:
-            logging.warning("[LULC] Real-CRS object extraction failed: %s", exc)
-
-    # Fallback using bounding box
-    eff_bounds = meta.get("bounds_wgs84") or bounds
-    if not detections and mask.sum() > 0:
-        try:
-            from scipy.ndimage import label as _scipy_label, find_objects
-            labeled, num_features = _scipy_label(mask > 0)
-            slices = find_objects(labeled)
-            for i, sl in enumerate(slices[:12], 1):
-                if sl is None:
-                    continue
-                yslice, xslice = sl
-                pixel_count = int(np.count_nonzero(labeled[yslice, xslice] == i))
-                if pixel_count < 10:
-                    continue
-
-                det_id = f"det_{kind}_{i}"
-                if eff_bounds and len(eff_bounds) == 4 and -180 <= eff_bounds[0] <= 180 and -90 <= eff_bounds[1] <= 90:
-                    minx, miny, maxx, maxy = eff_bounds
-                    w_minx = minx + (xslice.start / w) * (maxx - minx)
-                    w_maxx = minx + (xslice.stop / w) * (maxx - minx)
-                    w_miny = maxy - (yslice.stop / h) * (maxy - miny)
-                    w_maxy = maxy - (yslice.start / h) * (maxy - miny)
-                    detections.append({
-                        "id": det_id,
-                        "type": f"{kind}_cluster",
-                        "bbox_wgs84": [round(w_minx, 6), round(w_miny, 6), round(w_maxx, 6), round(w_maxy, 6)],
-                        "pixel_count": pixel_count,
-                        "pixel_percentage": round(pixel_count / max(1, h * w) * 100.0, 4),
-                    })
-                else:
-                    detections.append({
-                        "id": det_id,
-                        "type": f"{kind}_cluster",
-                        "pixel_bbox": [int(xslice.start), int(yslice.start), int(xslice.stop), int(yslice.stop)],
-                        "pixel_count": pixel_count,
-                        "pixel_percentage": round(pixel_count / max(1, h * w) * 100.0, 4),
-                    })
-        except Exception as exc:
-            logging.warning("[LULC] Fallback object extraction failed: %s", exc)
-
-    return detections, features
-
-
-def _save_mask_artifacts(
-    mask: np.ndarray,
-    meta: dict[str, Any],
-    job_id: str | None,
-    kind: str = "water",
-) -> dict[str, str]:
-    """Save georeferenced raster mask (GeoTIFF) and RGBA preview (PNG)."""
-    if not job_id:
-        return {}
-
-    job_processed = settings.full_job_storage_dir / str(job_id) / "processed"
-    job_processed.mkdir(parents=True, exist_ok=True)
-    mask_tif = job_processed / f"{kind}_mask.tif"
-    mask_png = job_processed / f"{kind}_mask.png"
-
-    cfg = CLASS_METADATA.get(kind.lower(), {"rgba": [94, 143, 138, 180]})
-
-    try:
-        from PIL import Image
-
-        h, w = mask.shape
-        rgba = np.zeros((h, w, 4), dtype=np.uint8)
-        is_pos = mask > 0
-        rgba[is_pos] = cfg["rgba"]
-        Image.fromarray(rgba, mode="RGBA").save(mask_png)
-    except Exception as exc:
-        logging.warning("[LULC] PNG mask artifact creation failed: %s", exc)
-
-    if meta.get("is_geotiff") and meta.get("transform") is not None:
-        try:
-            import rasterio
-
-            with rasterio.open(
-                mask_tif,
-                "w",
-                driver="GTiff",
-                height=meta["height"],
-                width=meta["width"],
-                count=1,
-                dtype=rasterio.uint8,
-                crs=meta.get("crs"),
-                transform=meta.get("transform"),
-                nodata=0,
-            ) as dst:
-                dst.write((mask > 0).astype(np.uint8), 1)
-        except Exception as exc:
-            logging.warning("[LULC] GeoTIFF mask artifact creation failed: %s", exc)
-
-    return {
-        "mask_tif": str(mask_tif) if mask_tif.is_file() else "",
-        "mask_png": str(mask_png) if mask_png.is_file() else "",
-    }
+def _boxes_to_geojson(boxes: list[list[float]], bounds: list[float] | None, kind: str) -> list[dict[str, Any]]:
+    feats: list[dict[str, Any]] = []
+    if bounds and len(bounds) == 4:
+        west, south, east, north = bounds
+        dx, dy = east - west, north - south
+    else:
+        west, south, north = 0.0, 0.0, 1.0
+        dx = dy = 1.0
+    for i, (x0, y0, x1, y1) in enumerate(boxes):
+        # image y grows down; geographic y grows north
+        minx, maxx = west + dx * x0, west + dx * x1
+        maxy, miny = north - dy * y0, north - dy * y1
+        ring = [[minx, miny], [maxx, miny], [maxx, maxy], [minx, maxy], [minx, miny]]
+        feats.append(
+            {
+                "type": "Feature",
+                "properties": {
+                    "id": f"{kind}-{i}",
+                    "kind": "change" if kind in ("water", "flood") else "uncertain",
+                    "class": kind,
+                    "label": kind.replace("_", " "),
+                },
+                "geometry": {"type": "Polygon", "coordinates": [ring]},
+            }
+        )
+    return feats
 
 
 def _prose(
@@ -726,40 +248,30 @@ def _prose(
     veg = sum(fractions[c] for c in VEG)
     water = fractions["water"] + fractions["flooded_vegetation"]
     built = fractions["built"]
-    
-    if backend == "dynamic_world":
-        pixel_src = "Dynamic World 9-class"
-    elif backend == "optical_multispectral_ndwi":
-        pixel_src = "Optical Multispectral (NDWI / NDVI)"
-    elif backend.startswith("prithvi"):
-        pixel_src = "Prithvi flood + Optical"
-    else:
-        pixel_src = "Optical RGB spectral heuristic"
-
+    pixel_src = "Dynamic World 9-class" if backend.startswith("dynamic_world") else "RGB spectral fallback (not Dynamic World)"
+    if backend.startswith("prithvi"):
+        pixel_src = "Prithvi flood + " + pixel_src
     lines = [
-        f"**Land Cover Classification** ({pixel_src})",
+        f"**Pixel map** ({pixel_src})",
         ", ".join(top) if top else "no dominant class.",
     ]
     if focus == "flood":
         share = flood_share if flood_share is not None else water
-        lines.append(f"Flood / standing-water fraction **{share * 100:.1f}%**.")
+        lines.append(f"Flood / standing-water share **{share * 100:.0f}%**.")
     elif focus == "water":
-        lines.append(f"Open water + flooded vegetation **{water * 100:.1f}%** of the scene.")
+        lines.append(f"Open water + flooded vegetation **{water * 100:.0f}%** of the frame.")
     elif focus == "vegetation":
         lines.append(f"Vegetated classes together **{veg * 100:.0f}%**.")
     elif focus == "built":
-        lines.append(f"Built-up area **{built * 100:.0f}%**.")
+        lines.append(f"Built-up **{built * 100:.0f}%**.")
     else:
-        lines.append(f"Built-up {built * 100:.0f}% · bare {fractions.get('bare', 0.0) * 100:.0f}% · vegetation {veg * 100:.0f}% · water {water * 100:.1f}%.")
-
-    if backend == "optical_rgb_heuristic":
-        lines.append("*Note: RGB spectral heuristic provides coarse visible surface estimates; NIR band was unavailable.*")
-
+        lines.append(f"Water {water * 100:.0f}% · vegetation {veg * 100:.0f}% · built {built * 100:.0f}%.")
     if tags:
         tag_line = " · ".join(t["name"] for t in tags)
         lines.append("")
         lines.append(
-            "**Scene tags** (BigEarthNet-19 taxonomy mapped from land-cover fractions)"
+            "**Scene tags** (BigEarthNet-19 names mapped from the 9-class fractions — "
+            "Dynamic World is not trained on BigEarthNet)"
         )
         lines.append(tag_line)
     return "\n\n".join(lines)
@@ -820,20 +332,16 @@ class LulcMapTool(BaseTool):
         refs = [str(r) for r in params["image_refs"]]
         query = str(params.get("question") or params.get("text") or "")
         bounds = params.get("bounds")
-        job_id = params.get("job_id")
         if isinstance(bounds, (list, tuple)) and len(bounds) == 4:
             bbox = [float(x) for x in bounds]
         else:
             bbox = None
         path = next((r for r in refs if Path(r).is_file()), refs[0])
-        rgb, meta, bands = _read_raster_with_meta(path)
-        dw, dw_backend = _try_dynamic_world(path, rgb)
-        if dw is not None:
-            labels = dw
-            backend = "dynamic_world"
-        else:
-            labels, backend = _classify_optical_scene(rgb, bands, meta)
-
+        rgb, nir = _open_rgb(path)
+        dw, backend = _try_dynamic_world(path, rgb)
+        labels = dw if dw is not None else _spectral_labels(rgb, nir)
+        if dw is None:
+            backend = "spectral_fallback"
         fractions = _fractions(labels)
         focus = _focus(query)
         flood_share: float | None = None
@@ -846,149 +354,28 @@ class LulcMapTool(BaseTool):
             else:
                 flood_mask = (labels == 0) | (labels == 3)
                 flood_share = float(flood_mask.mean())
-
-        # Determine target class from query or params
-        from backend.agents.query_plan import normalize_target_class, TargetClass
-
-        target_class_raw = params.get("target_class")
-        if target_class_raw:
-            if isinstance(target_class_raw, TargetClass):
-                target_class = target_class_raw
-            elif str(target_class_raw).upper() in TargetClass.__members__:
-                target_class = TargetClass[str(target_class_raw).upper()]
-            else:
-                target_class = normalize_target_class(str(target_class_raw))
-        else:
-            target_class = normalize_target_class(query)
-
-        is_highlight_requested = any(w in query.lower() for w in [
-            "highlight", "segment", "isolate", "outline", "where is", "locate", "mask", "show on map", "visualize"
-        ])
-
-        target_kind = None
-        target_mask = None
-        target_share = 0.0
-
-        if target_class == TargetClass.BUILT:
-            target_kind = "built"
-            target_mask = (labels == 6)
-            target_share = fractions.get("built", 0.0)
-        elif target_class == TargetClass.WATER:
-            target_kind = "water"
-            target_mask = (labels == 0) | (labels == 3)
-            target_share = fractions.get("water", 0.0) + fractions.get("flooded_vegetation", 0.0)
-        elif target_class == TargetClass.FLOOD:
-            target_kind = "flood"
-            target_mask = flood_mask if flood_mask is not None else ((labels == 0) | (labels == 3))
-            target_share = flood_share if flood_share is not None else (fractions.get("water", 0.0) + fractions.get("flooded_vegetation", 0.0))
-        elif target_class == TargetClass.TREES:
-            target_kind = "trees"
-            target_mask = (labels == 1)
-            target_share = fractions.get("trees", 0.0)
-        elif target_class == TargetClass.GRASS:
-            target_kind = "grass"
-            target_mask = (labels == 2)
-            target_share = fractions.get("grass", 0.0)
-        elif target_class == TargetClass.BARE:
-            target_kind = "bare"
-            if "land" in query.lower() or "ground" in query.lower() or "terrain" in query.lower():
-                target_mask = ~((labels == 0) | (labels == 3))
-                target_share = 1.0 - (fractions.get("water", 0.0) + fractions.get("flooded_vegetation", 0.0))
-            else:
-                target_mask = (labels == 7)
-                target_share = fractions.get("bare", 0.0)
-        elif target_class == TargetClass.VEGETATION:
-            target_kind = "vegetation"
-            target_mask = (labels == 1) | (labels == 2) | (labels == 4) | (labels == 5)
-            target_share = sum(fractions.get(k, 0.0) for k in ["trees", "grass", "crops", "shrub_and_scrub"])
-        elif is_highlight_requested:
-            # If highlight requested without specific class, select dominant class or water
-            if fractions.get("water", 0.0) > 0.05:
-                target_kind = "water"
-                target_mask = (labels == 0) | (labels == 3)
-                target_share = fractions.get("water", 0.0) + fractions.get("flooded_vegetation", 0.0)
-            elif fractions.get("built", 0.0) > 0.15:
-                target_kind = "built"
-                target_mask = (labels == 6)
-                target_share = fractions.get("built", 0.0)
-            else:
-                target_kind = "trees"
-                target_mask = (labels == 1)
-                target_share = fractions.get("trees", 0.0)
-
+        water_mask = labels == 0
+        veg_mask = np.isin(labels, [1, 2, 3, 4, 5])
+        built_mask = labels == 6
         overlays: list[dict[str, Any]] = []
-        mask_artifacts: dict[str, str] = {}
-        detections: list[dict[str, Any]] = []
-
-        is_object_query = any(w in query.lower() for w in [
-            "object", "objects", "building", "buildings", "structure", "structures",
-            "cluster", "clusters", "detect", "locate"
-        ])
-
-        if target_mask is not None and target_mask.sum() > 0:
-            if is_highlight_requested:
-                overlays.extend(_mask_to_real_geojson(target_mask, meta, bbox, target_kind, share=target_share))
-                mask_artifacts = _save_mask_artifacts(target_mask, meta, str(job_id) if job_id else None, target_kind)
-
-            if is_object_query or target_class == TargetClass.BUILT:
-                det_list, det_features = _extract_object_detections(target_mask, meta, bbox, kind=target_kind or "building")
-                detections.extend(det_list)
-                if not overlays and det_features:
-                    overlays.extend(det_features)
-
+        if focus in ("water", "flood", "land_cover"):
+            overlays.extend(_boxes_to_geojson(_mask_to_boxes(flood_mask if flood_mask is not None else water_mask), bbox, "flood" if focus == "flood" else "water"))
+        if focus in ("vegetation", "land_cover"):
+            overlays.extend(_boxes_to_geojson(_mask_to_boxes(veg_mask), bbox, "vegetation"))
+        if focus in ("built", "land_cover"):
+            overlays.extend(_boxes_to_geojson(_mask_to_boxes(built_mask), bbox, "built"))
         from backend.agents.tools.bigearthnet import scene_tags, try_resnet_tags
-        from backend.services.mask_validator import validate_and_build_analysis_object
 
         tags = try_resnet_tags(path) or scene_tags(fractions, coastal=_is_coastal(query, path))
         answer = _prose(fractions, focus, backend, flood_share, tags)
-
-        analysis_objects = []
-        for i, ov in enumerate(overlays):
-            geom = ov.get("geometry")
-            props = ov.get("properties", {})
-            if props.get("confidence") is None:
-                continue
-            obj = validate_and_build_analysis_object(
-                object_id=f"obj_lulc_{target_kind or 'feat'}_{i+1}",
-                target=target_kind or "land_cover_region",
-                modality="OPTICAL",
-                sensor=meta.get("sensor"),
-                scene_id=str(job_id) if job_id else None,
-                asset_id=None,
-                geometry=geom,
-                label=f"{str(target_kind).replace('_', ' ').capitalize()} Feature {i+1}",
-                confidence=float(props["confidence"]),
-                source_model="DynamicWorld" if backend.startswith("dynamic_world") else "Spectral-9Class-LULC",
-                provenance={"tool": "lulc_map", "focus": focus, "target_kind": target_kind},
-                scene_bounds_wgs84=meta.get("bounds_wgs84") or bbox,
-                properties=props,
-            )
-            if obj:
-                analysis_objects.append(obj.model_dump())
-
         return {
-            "tool_id": "lulc_map",
-            "modality": "OPTICAL",
             "backend": backend,
             "focus": focus,
-            "target_class": target_class.value if target_class else None,
-            "target_kind": target_kind,
             "fractions": fractions,
             "flood_share": flood_share,
             "scene_tags": tags,
             "answer": answer,
-            "detections": detections,
-            "analysis_objects": analysis_objects,
             "overlays": {"type": "FeatureCollection", "features": overlays},
-            "spatial_outputs": {
-                f"{target_kind or 'spatial'}_mask_tif": mask_artifacts.get("mask_tif", ""),
-                f"{target_kind or 'spatial'}_mask_png": mask_artifacts.get("mask_png", ""),
-                "target_class": target_class.value if target_class else None,
-                "target_kind": target_kind,
-                "bounds": meta.get("bounds_wgs84") or bbox,
-                "crs": str(meta["crs"]) if meta.get("crs") else None,
-                "has_spatial_mask": len(overlays) > 0,
-            },
         }
 
     def postprocess(self, raw_output: Any) -> Any:
@@ -1008,4 +395,3 @@ class LulcMapTool(BaseTool):
             feats = (payload.get("overlays") or {}).get("features") or []
             return result.model_copy(update={"confidence": conf, "spatial_refs": list(feats)})
         return result
-

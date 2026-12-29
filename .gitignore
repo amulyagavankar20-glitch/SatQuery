@@ -92,11 +92,3 @@ package-lock.json
 !web/src/
 !web/src/**
 
-# Keep one tiny, synthetic GeoTIFF so the deployment can be smoke-demonstrated.
-!data/
-data/*
-!data/fixtures/
-data/fixtures/*
-!data/fixtures/README.md
-!data/fixtures/synthetic_optical_demo.tif
-

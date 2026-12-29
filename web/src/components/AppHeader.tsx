@@ -80,10 +80,10 @@ export function AppHeader() {
         </Button>
         <span
           className="ml-2 hidden items-center gap-2 text-[12px] text-mute sm:inline-flex"
-          title={apiUp ? "Local · API connected" : "Offline · Disconnected"}
+          title={apiUp ? "Local · API connected" : "Local · mock"}
         >
           <span className={cn("size-1.5 rounded-full", apiUp ? "sq-live bg-primary" : "bg-mute")} />
-          {apiUp ? "connected" : "offline"}
+          {apiUp ? "local" : "mock"}
         </span>
       </div>
       <ModelSlotsDialog open={modelsOpen} onOpenChange={setModelsOpen} />

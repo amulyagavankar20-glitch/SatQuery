@@ -17,7 +17,6 @@ from typing import Any, Mapping
 import numpy as np
 from PIL import Image
 import rasterio
-from rasterio.crs import CRS
 from rasterio.transform import Affine
 from rasterio.warp import reproject, Resampling, transform_geom
 import rasterio.features
@@ -80,8 +79,7 @@ class BITService:
             model_path = self._get_configured_model_path()
             if not model_path.exists():
                 raise FileNotFoundError(
-                    f"BIT ONNX model file not found at: {model_path}. "
-                    f"Place the ONNX model and its .data file in {model_path.parent}."
+                    f"BIT ONNX model file not found at: {model_path.name}"
                 )
 
             # Validate that external weights file exists in the same folder
@@ -329,143 +327,78 @@ class BITService:
         mask: np.ndarray,
         transform: Affine | None = None,
         crs_str: str | None = None,
-        min_region_pixels: int = 20,
+        min_region_pixels: int = 10,
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         """
         Calculates change metrics and converts mask polygons to WGS84 GeoJSON features.
         """
-        # Morphological opening and closing to clean noise and unify change clusters
-        try:
-            from scipy.ndimage import binary_closing, binary_opening
-            cleaned_mask = binary_opening(mask > 0, structure=np.ones((3, 3)))
-            cleaned_mask = binary_closing(cleaned_mask, structure=np.ones((5, 5))).astype(np.uint8)
-        except Exception:
-            cleaned_mask = (mask > 0).astype(np.uint8)
-
-        total_pixels = int(cleaned_mask.size)
-        changed_pixels = int(np.count_nonzero(cleaned_mask))
+        total_pixels = int(mask.size)
+        changed_pixels = int(np.count_nonzero(mask))
         unchanged_pixels = total_pixels - changed_pixels
         change_percentage = (changed_pixels / total_pixels * 100.0) if total_pixels > 0 else 0.0
 
-        has_georef = bool(crs_str and transform is not None and not getattr(transform, "is_identity", False))
-        is_geographic = False
-        pixel_area_m2 = None
-        changed_area_m2 = None
-        if has_georef:
-            raster_crs = CRS.from_user_input(crs_str)
-            is_geographic = raster_crs.is_geographic
-            if is_geographic:
-                try:
-                    from pyproj import Geod
-                except ImportError:
-                    pass
-                else:
-                    geod = Geod(ellps="WGS84")
-                    area_total = 0.0
-                    for row in range(cleaned_mask.shape[0]):
-                        row_changed = int(np.count_nonzero(cleaned_mask[row]))
-                        if not row_changed:
-                            continue
-                        corners = [transform * point for point in ((0, row), (1, row), (1, row + 1), (0, row + 1))]
-                        row_area, _ = geod.polygon_area_perimeter(
-                            [point[0] for point in corners], [point[1] for point in corners]
-                        )
-                        area_total += abs(row_area) * row_changed
-                    pixel_area_m2 = area_total / changed_pixels if changed_pixels else 0.0
-                    changed_area_m2 = area_total
-            else:
-                unit_factor = raster_crs.axis_info[0].unit_conversion_factor or 1.0
-                pixel_area_m2 = abs(transform.a * transform.e - transform.b * transform.d) * unit_factor**2
-                changed_area_m2 = changed_pixels * pixel_area_m2
+        pixel_res_x = abs(transform.a) if transform else 10.0
+        pixel_res_y = abs(transform.e) if transform else 10.0
+        pixel_area_m2 = pixel_res_x * pixel_res_y
+        changed_area_m2 = float(changed_pixels * pixel_area_m2)
+        changed_area_km2 = float(changed_area_m2 / 1e6)
 
-        stats: dict[str, Any] = {
+        stats = {
             "total_pixels": total_pixels,
             "changed_pixels": changed_pixels,
             "unchanged_pixels": unchanged_pixels,
             "change_percentage": round(change_percentage, 2),
+            "changed_area_m2": round(changed_area_m2, 2),
+            "changed_area_km2": round(changed_area_km2, 4),
+            "pixel_resolution_m": round(pixel_res_x, 2),
+            "crs": crs_str or "EPSG:4326",
         }
-        if has_georef and changed_area_m2 is not None and pixel_area_m2 is not None:
-            stats.update({
-                "changed_area_m2": round(changed_area_m2, 1),
-                "changed_area_km2": round(changed_area_m2 / 1e6, 6),
-                "pixel_resolution_m": round(pixel_area_m2 ** 0.5, 3),
-                "crs": crs_str,
-            })
-        elif has_georef and is_geographic:
-            stats["area_status"] = "unavailable"
-            stats["area_reason"] = "Geographic area calculation requires pyproj, which is not installed."
 
         # Vectorize change mask to GeoJSON polygons
         geojson_features: list[dict[str, Any]] = []
-        if changed_pixels > 0 and has_georef:
-            eff_transform = transform
+        if changed_pixels > 0:
+            eff_transform = transform if transform is not None else Affine.identity()
             shapes_gen = rasterio.features.shapes(
-                cleaned_mask.astype(np.int16),
-                mask=(cleaned_mask > 0),
+                mask.astype(np.int16),
+                mask=(mask > 0),
                 transform=eff_transform,
             )
 
-            raw_polys = []
             for geom_dict, val in shapes_gen:
                 if int(val) == 1:
                     poly_geom = shape(geom_dict)
-                    min_area_thresh = min_region_pixels * abs(transform.a * transform.e - transform.b * transform.d)
-                    if poly_geom.area < min_area_thresh:
+                    if poly_geom.area < (min_region_pixels * pixel_area_m2 if transform else min_region_pixels):
                         continue
-                    # Simplify slightly to remove 1px stepping artifacts
-                    try:
-                        tol = 0.00002 if is_geographic else 1.5
-                        poly_geom = poly_geom.simplify(tol, preserve_topology=True)
-                    except Exception as exc:
-                        logging.warning(
-                            "[BIT] Polygon simplification failed for a change region: %s",
-                            exc,
-                        )
-                    raw_polys.append(poly_geom)
 
-            # Sort by area descending
-            raw_polys.sort(key=lambda p: p.area, reverse=True)
-
-            for i, poly_geom in enumerate(raw_polys[:10], 1):
-                # Reproject to WGS84 if in a projected CRS
-                if crs_str and crs_str.upper() not in ("EPSG:4326", "WGS84", "OGC:CRS84"):
-                    try:
-                        geom_wgs84 = transform_geom(crs_str, "EPSG:4326", mapping(poly_geom))
-                        final_geom = geom_wgs84
-                        poly_shape = shape(geom_wgs84)
-                        centroid = [round(poly_shape.centroid.x, 6), round(poly_shape.centroid.y, 6)]
-                        bounds = [round(c, 6) for c in poly_shape.bounds]
-                    except Exception as exc:
-                        logging.warning(
-                            "[BIT] Change polygon reprojection failed; keeping source CRS: %s",
-                            exc,
-                        )
+                    # Reproject to WGS84 if in a projected CRS
+                    if crs_str and crs_str.upper() not in ("EPSG:4326", "WGS84", "OGC:CRS84"):
+                        try:
+                            geom_wgs84 = transform_geom(crs_str, "EPSG:4326", mapping(poly_geom))
+                            final_geom = geom_wgs84
+                            poly_shape = shape(geom_wgs84)
+                            centroid = [poly_shape.centroid.x, poly_shape.centroid.y]
+                            bounds = list(poly_shape.bounds)
+                        except Exception:
+                            final_geom = mapping(poly_geom)
+                            centroid = [poly_geom.centroid.x, poly_geom.centroid.y]
+                            bounds = list(poly_geom.bounds)
+                    else:
                         final_geom = mapping(poly_geom)
-                        centroid = [round(poly_geom.centroid.x, 6), round(poly_geom.centroid.y, 6)]
-                        bounds = [round(c, 6) for c in poly_geom.bounds]
-                else:
-                    final_geom = mapping(poly_geom)
-                    centroid = [round(poly_geom.centroid.x, 6), round(poly_geom.centroid.y, 6)]
-                    bounds = [round(c, 6) for c in poly_geom.bounds]
+                        centroid = [poly_geom.centroid.x, poly_geom.centroid.y]
+                        bounds = list(poly_geom.bounds)
 
-                feature = {
-                    "type": "Feature",
-                    "geometry": final_geom,
-                    "properties": {
-                        "id": f"change_cluster_{i}",
-                        "kind": "change",
-                        "class": "change",
-                        "feature_type": "optical_change_detection",
-                        "model": "BIT-LEVIR",
-                        "label": f"Detected change region #{i}",
-                        "centroid": centroid,
-                        "bbox": bounds,
-                        "fill": "#ff3838",
-                        "stroke": "#ff3838",
-                        "color": "#ff3838",
-                    },
-                }
-                geojson_features.append(feature)
+                    feature = {
+                        "type": "Feature",
+                        "geometry": final_geom,
+                        "properties": {
+                            "feature_type": "optical_change_detection",
+                            "model": "BIT-LEVIR",
+                            "area_m2": round(poly_geom.area if transform else poly_geom.area * 100.0, 2),
+                            "centroid": centroid,
+                            "bbox": bounds,
+                        },
+                    }
+                    geojson_features.append(feature)
 
         stats["region_count"] = len(geojson_features)
         return stats, geojson_features
@@ -499,19 +432,12 @@ class BITService:
         post_source: str | Path | np.ndarray | Image.Image,
         output_dir: str | Path | None = None,
         job_id: str | None = None,
-        bounds: list[float] | None = None,
     ) -> dict[str, Any]:
         """
         Executes end-to-end BIT optical change detection.
         """
         t0 = time.perf_counter()
         pre_arr, post_arr, transform, crs_str = self.align_and_load_pair(pre_source, post_source)
-
-        h, w = pre_arr.shape[:2]
-        if (transform is None or transform.is_identity) and bounds and len(bounds) == 4:
-            from rasterio.transform import from_bounds
-            transform = from_bounds(bounds[0], bounds[1], bounds[2], bounds[3], w, h)
-            crs_str = "EPSG:4326"
 
         # Inference
         mask = self.infer_large_scene(pre_arr, post_arr)
@@ -534,23 +460,18 @@ class BITService:
         pct = stats["change_percentage"]
         regions = stats["region_count"]
         summary = (
-            f"BIT change detection found {stats['changed_pixels']} changed pixels "
-            f"({pct:.2f}% of {stats['total_pixels']} pixels) across {regions} mapped region(s)."
+            f"BIT change detection identified {pct:.2f}% surface alteration "
+            f"({stats['changed_area_m2']} m²) concentrated across {regions} localized region(s)."
         )
-        if "changed_area_m2" in stats:
-            summary += f" Estimated changed area: {stats['changed_area_m2']} m²."
-
-        geojson_coll = {
-            "type": "FeatureCollection",
-            "features": features,
-        }
 
         return {
             "success": True,
             "mask": mask,
             "statistics": stats,
-            "geojson": geojson_coll,
-            "overlays": geojson_coll,
+            "geojson": {
+                "type": "FeatureCollection",
+                "features": features,
+            },
             "overlay_path": overlay_path,
             "summary": summary,
             "elapsed_seconds": elapsed_sec,

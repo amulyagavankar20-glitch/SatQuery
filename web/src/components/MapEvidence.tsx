@@ -20,6 +20,17 @@ type Props = {
 };
 
 const EMPTY: OverlayCollection = { type: "FeatureCollection", features: [] };
+const FALLBACK_BOUNDS: BBox = [72.5, 23.0, 72.7, 23.2];
+
+function sanitizeBounds(raw?: BBox): BBox {
+  if (!raw || raw.length !== 4) return FALLBACK_BOUNDS;
+  const [w, s, e, n] = raw;
+  if (isNaN(w) || isNaN(s) || isNaN(e) || isNaN(n)) return FALLBACK_BOUNDS;
+  if (s < -90 || s > 90 || n < -90 || n > 90 || w < -180 || w > 180 || e < -180 || e > 180) {
+    return FALLBACK_BOUNDS;
+  }
+  return [w, s, e, n];
+}
 
 function imageCoords(bounds: BBox): [[number, number], [number, number], [number, number], [number, number]] {
   const [west, south, east, north] = bounds;
@@ -36,7 +47,7 @@ function setVis(map: maplibregl.Map, id: string, on: boolean) {
 }
 
 export function MapEvidence({
-  bounds,
+  bounds: rawBounds,
   opticalUrl,
   sarUrl,
   wipeUrl,
@@ -47,6 +58,7 @@ export function MapEvidence({
   t2Date,
   fill,
 }: Props) {
+  const bounds = sanitizeBounds(rawBounds);
   const { evidencePulse, setAnswerFocus } = useConsole();
   const boxRef = useRef<HTMLDivElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -88,41 +100,28 @@ export function MapEvidence({
             type: "fill",
             source: "overlays",
             filter: ["==", ["get", "kind"], "change"],
-            paint: {
-              "fill-color": ["coalesce", ["get", "fill"], ["get", "color"], "#ff3838"],
-              "fill-opacity": 0.45,
-            },
+            paint: { "fill-color": "#5E8F8A", "fill-opacity": 0.34 },
           },
           {
             id: "change-line",
             type: "line",
             source: "overlays",
             filter: ["==", ["get", "kind"], "change"],
-            paint: {
-              "line-color": ["coalesce", ["get", "stroke"], ["get", "color"], "#ff3838"],
-              "line-width": 2.5,
-              "line-opacity": 1,
-            },
+            paint: { "line-color": "#5E8F8A", "line-width": 2.25, "line-opacity": 1 },
           },
           {
             id: "grounding-fill",
             type: "fill",
             source: "overlays",
-            filter: ["in", ["get", "kind"], ["literal", ["grounding", "sar_detection", "detection", "mask", "water_mask", "built_mask", "tree_mask", "grass_mask", "crop_mask", "bare_mask", "flood_mask", "vegetation_mask", "lulc"]]],
-            paint: {
-              "fill-color": ["coalesce", ["get", "fill"], ["get", "color"], "#00f0ff"],
-              "fill-opacity": 0.32,
-            },
+            filter: ["in", ["get", "kind"], ["literal", ["grounding", "sar_detection", "detection"]]],
+            paint: { "fill-color": "#00f0ff", "fill-opacity": 0.18 },
           },
           {
             id: "grounding-line",
             type: "line",
             source: "overlays",
-            filter: ["in", ["get", "kind"], ["literal", ["grounding", "sar_detection", "detection", "mask", "water_mask", "built_mask", "tree_mask", "grass_mask", "crop_mask", "bare_mask", "flood_mask", "vegetation_mask", "lulc"]]],
-            paint: {
-              "line-color": ["coalesce", ["get", "stroke"], ["get", "color"], "#00f0ff"],
-              "line-width": 2.0,
-            },
+            filter: ["in", ["get", "kind"], ["literal", ["grounding", "sar_detection", "detection"]]],
+            paint: { "line-color": "#00f0ff", "line-width": 2.0 },
           },
           {
             id: "uncertain-fill",
@@ -248,68 +247,29 @@ export function MapEvidence({
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
-    const applyRaster = (id: string, url: string | null, op: number, isVis: boolean) => {
-      const coords = imageCoords(bounds);
-
-      if (!url) {
-        if (map.getLayer(id)) map.removeLayer(id);
-        if (map.getSource(id)) map.removeSource(id);
-        return;
-      }
-
-      const existingSource = map.getSource(id) as maplibregl.ImageSource | undefined;
-      if (existingSource && typeof existingSource.updateImage === "function") {
-        try {
-          existingSource.updateImage({ url, coordinates: coords });
-          if (map.getLayer(id)) {
-            map.setLayoutProperty(id, "visibility", isVis ? "visible" : "none");
-            map.setPaintProperty(id, "raster-opacity", op);
-          }
-          return;
-        } catch {
-          /* fallback to recreate */
-        }
-      }
-
+    const applyRaster = (id: string, url: string | null, op: number) => {
       if (map.getLayer(id)) map.removeLayer(id);
       if (map.getSource(id)) map.removeSource(id);
-
-      try {
-        map.addSource(id, { type: "image", url, coordinates: coords });
-        const beforeLayer = map.getLayer("change-fill")
-          ? "change-fill"
-          : map.getLayer("grounding-fill")
-            ? "grounding-fill"
-            : undefined;
-        map.addLayer(
-          {
-            id,
-            type: "raster",
-            source: id,
-            layout: { visibility: isVis ? "visible" : "none" },
-            paint: { "raster-opacity": op, "raster-fade-duration": 0 },
-          },
-          beforeLayer,
-        );
-      } catch {
-        // ignore add error
-      }
+      if (!url) return;
+      map.addSource(id, { type: "image", url, coordinates: imageCoords(bounds) });
+      map.addLayer(
+        {
+          id,
+          type: "raster",
+          source: id,
+          paint: { "raster-opacity": op, "raster-fade-duration": 0 },
+        },
+        "change-fill",
+      );
     };
     const apply = () => {
-      applyRaster("optical", opticalUrl, 0.95, layers.optical);
-      applyRaster("sar", sarUrl, 0.75, layers.sar && hasSar);
-      map.fitBounds(
-        [
-          [bounds[0], bounds[1]],
-          [bounds[2], bounds[3]],
-        ],
-        { padding: 16, maxZoom: 15, duration: 250 },
-      );
+      applyRaster("optical", opticalUrl, 0.92);
+      applyRaster("sar", sarUrl, 0.72);
       map.resize();
     };
     if (map.isStyleLoaded()) apply();
     else map.once("load", apply);
-  }, [opticalUrl, sarUrl, bounds, layers.optical, layers.sar, hasSar]);
+  }, [opticalUrl, sarUrl, bounds]);
 
   useEffect(() => {
     const map = mapRef.current;

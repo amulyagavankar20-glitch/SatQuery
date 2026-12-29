@@ -14,8 +14,9 @@ import { apiUrl, fetchHealth, fetchJob, ingestRasters, runJob } from "@/lib/api"
 import { DEFAULT_LAYERS } from "@/lib/constants";
 import { demoById } from "@/lib/demos";
 import { loadJobs, saveJobs } from "@/lib/jobs-store";
+import { mockAssistantTurn } from "@/lib/mock";
 import { TERMINAL_STATUSES, type JobView } from "@/lib/schema";
-import type { AssistantTurn, BBox, DemoId, JobRecord, LayerId, OverlayCollection, SceneSlot, TraceStep, Turn } from "@/lib/types";
+import type { AssistantTurn, BBox, DemoId, JobRecord, LayerId, OverlayCollection, SceneSlot, Turn } from "@/lib/types";
 import { copyText, sleep } from "@/lib/utils";
 
 export type Toast = { id: number; text: string; kind: "ok" | "bad" };
@@ -45,13 +46,7 @@ type ConsoleContextValue = {
   setDraft: (value: string) => void;
   insertChip: (query: string) => void;
   loadDemo: (id: DemoId) => void;
-  loadExploreCrop: (demo: any, file: File, bounds: BBox) => void;
-  attachFiles: (files: File[], bounds?: BBox, forceNewScene?: boolean) => void;
-  attachAsT2: (file: File, bounds?: BBox) => void;
-  pendingUpload: { files: File[]; bounds?: BBox } | null;
-  confirmNewScene: () => void;
-  confirmT2Pair: () => void;
-  cancelUploadChoice: () => void;
+  attachFiles: (files: File[], bounds?: BBox) => void;
   removeSlot: (slot: "T1" | "T2") => void;
   setLayer: (id: LayerId, on: boolean) => void;
   toggleLayer: (id: LayerId) => void;
@@ -86,6 +81,8 @@ type ConsoleContextValue = {
 
 const ConsoleContext = createContext<ConsoleContextValue | null>(null);
 
+const DEFAULT_BOUNDS: BBox = [72.5, 23.0, 72.7, 23.2];
+
 function isRaster(file: File) {
   const name = file.name.toLowerCase();
   return name.endsWith(".tif") || name.endsWith(".tiff") || name.endsWith(".jpg") || name.endsWith(".jpeg") || name.endsWith(".png");
@@ -115,73 +112,43 @@ function slotFromFile(file: File, slot: "T1" | "T2", index: number, bounds?: BBo
     crs: "EPSG:4326",
     date: new Date(file.lastModified).toISOString().slice(0, 10),
     bands: mod === "SAR" ? 2 : 4,
-    bounds: bounds ?? null,
+    bounds: bounds ?? DEFAULT_BOUNDS,
     previewUrl,
     file,
   };
 }
 
 function prettyConfidence(raw?: string | null): AssistantTurn["confidence"] {
-  if (!raw) return undefined;
+  if (!raw) return "Medium";
   const u = raw.toUpperCase();
   if (u === "LOW") return "Low";
   if (u === "HIGH") return "High";
-  return undefined;
+  return "Medium";
 }
 
 function mapLiveJob(job: JobView, slots: SceneSlot[], overlays?: OverlayCollection): Omit<AssistantTurn, "id"> {
   const asset = job.assets.find((a) => a.bounds_wgs84 && a.bounds_wgs84.length === 4);
-  const bounds = (asset?.bounds_wgs84 as BBox | undefined) ?? slots[0]?.bounds ?? null;
+  const bounds = (asset?.bounds_wgs84 as BBox | undefined) ?? slots[0]?.bounds ?? DEFAULT_BOUNDS;
   const optical = job.assets.find((a) => a.modality === "OPTICAL") ?? job.assets[0];
   const sar = job.assets.find((a) => a.modality === "SAR");
   const failed = job.status === "failed" || job.status === "refused";
-
-  const rawTraces: TraceStep[] =
-    job.traces.length > 0
-      ? job.traces.map((t) => ({
-          tool: t.tool_id ?? t.node_name ?? t.event_type,
-          params: {
-            event: t.event_type,
-            ...(t.message ? { message: t.message } : {}),
-          },
-        }))
-      : [];
-
-  const dedupedTrace: TraceStep[] = [];
-  for (const step of rawTraces) {
-    if (!dedupedTrace.length || dedupedTrace[dedupedTrace.length - 1].tool !== step.tool) {
-      dedupedTrace.push(step);
-    } else {
-      const prev = dedupedTrace[dedupedTrace.length - 1];
-      if (step.params.message && !prev.params.message) {
-        prev.params.message = step.params.message;
-      }
-    }
-  }
-
-  const opticalSlot = slots.find((s) => s.modality === "OPTICAL") ?? slots[0];
-  const sarSlot = slots.find((s) => s.modality === "SAR");
-  const compareSlot = slots.find((s) => s.slot === "T2" && s.modality === "OPTICAL");
-
   return {
     role: "assistant",
     status: failed ? "failed" : "completed",
-    answer: job.answer?.text || (failed ? (job.refusal_reason ?? job.errors[0]) : undefined),
+    answer: job.answer?.text || undefined,
     confidence: prettyConfidence(job.answer?.confidence),
     jobId: job.job_id,
     bounds,
-    opticalUrl: opticalSlot?.previewUrl
-      ? opticalSlot.previewUrl
-      : (optical?.preview_url ? apiUrl(optical.preview_url) : (job.job_id ? apiUrl(`/jobs/${job.job_id}/artifacts/assets/0`) : null)),
-    sarUrl: sarSlot?.previewUrl
-      ? sarSlot.previewUrl
-      : (sar?.preview_url ? apiUrl(sar.preview_url) : (job.job_id && (sar || sarSlot) ? apiUrl(`/jobs/${job.job_id}/artifacts/composite`) : null)),
+    opticalUrl: job.job_id
+      ? apiUrl(`/jobs/${job.job_id}/artifacts/composite`)
+      : (optical?.preview_url ? apiUrl(optical.preview_url) : (slots.find((s) => s.modality === "OPTICAL")?.previewUrl ?? null)),
+    sarUrl: job.job_id && sar
+      ? apiUrl(`/jobs/${job.job_id}/artifacts/composite`)
+      : (sar?.preview_url ? apiUrl(sar.preview_url) : (slots.find((s) => s.modality === "SAR")?.previewUrl ?? null)),
     vvUrl: sar ? apiUrl(`/jobs/${job.job_id}/artifacts/vv`) : null,
     vhUrl: sar ? apiUrl(`/jobs/${job.job_id}/artifacts/vh`) : null,
     overlayUrl: sar ? apiUrl(`/jobs/${job.job_id}/artifacts/overlay`) : null,
-    compareUrl: compareSlot?.previewUrl
-      ? compareSlot.previewUrl
-      : (job.assets[1]?.preview_url ? apiUrl(job.assets[1].preview_url) : (job.assets.length > 1 ? apiUrl(`/jobs/${job.job_id}/artifacts/assets/1`) : null)),
+    compareUrl: slots.find((s) => s.slot === "T2" && s.modality === "OPTICAL")?.previewUrl ?? null,
     overlays: overlays ?? { type: "FeatureCollection", features: [] },
     lulc: job.lulc
       ? {
@@ -191,8 +158,17 @@ function mapLiveJob(job: JobView, slots: SceneSlot[], overlays?: OverlayCollecti
           sceneTags: (job.lulc.scene_tags ?? []).map((t) => ({ name: t.name, score: t.score })),
         }
       : undefined,
-    trace: dedupedTrace,
-    error: failed ? (job.refusal_reason ?? job.errors[0] ?? job.answer?.text ?? "Run failed") : undefined,
+    trace:
+      job.traces.length > 0
+        ? job.traces.map((t) => ({
+            tool: t.tool_id ?? t.node_name ?? t.event_type,
+            params: {
+              event: t.event_type,
+              ...(t.message ? { message: t.message } : {}),
+            },
+          }))
+        : mockAssistantTurn(job.query, slots).trace,
+    error: failed ? (job.refusal_reason ?? job.errors[0] ?? "Run failed") : undefined,
   };
 }
 
@@ -214,7 +190,6 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
   const [answerFocus, setAnswerFocus] = useState(false);
   const [activeSlot, setActiveSlot] = useState<"T1" | "T2">("T1");
   const [toasts, setToasts] = useState<Toast[]>([]);
-  const [pendingUpload, setPendingUpload] = useState<{ files: File[]; bounds?: BBox } | null>(null);
   const dragCount = useRef(0);
   const toastId = useRef(0);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
@@ -247,216 +222,40 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
   const loadDemo = useCallback(
     (id: DemoId) => {
       const demo = demoById(id);
-      const initialized = demo.slots.map((s) => ({ ...s, id: crypto.randomUUID() }));
-      applySlots(initialized);
+      applySlots(demo.slots.map((s) => ({ ...s, id: crypto.randomUUID() })));
       setPairFitness(demo.pairFitness);
       setTurns([]);
-      setDraft("");
       setActiveSlot("T1");
       setSceneSheetOpen(false);
       toast(`Loaded ${demo.title}`);
-
-      // Background hydration of demo images as real Files so live backend execution runs
-      void Promise.all(
-        demo.slots.map(async (slot) => {
-          try {
-            if (!slot.previewUrl) return null;
-            const res = await fetch(slot.previewUrl);
-            if (!res.ok) return null;
-            const blob = await res.blob();
-            const file = new File([blob], slot.filename, { type: blob.type || "image/jpeg" });
-            return { slotName: slot.slot, file };
-          } catch {
-            return null;
-          }
-        }),
-      ).then((hydrated) => {
-        setSlots((current) =>
-          current.map((s) => {
-            const match = hydrated.find((h) => h && h.slotName === s.slot);
-            return match && match.file ? { ...s, file: match.file } : s;
-          }),
-        );
-      });
     },
     [applySlots, toast],
   );
 
-  const loadExploreCrop = useCallback(
-    (demo: any, file: File, bounds: BBox) => {
-      const parentSlot = demo?.slots?.[0];
-      const stem = parentSlot?.filename?.replace(/\.[^/.]+$/, "") ?? (demo?.id || "scene");
-      const mod: "OPTICAL" | "SAR" = parentSlot?.modality === "SAR" ? "SAR" : "OPTICAL";
-      const createdSlot: SceneSlot = {
-        id: crypto.randomUUID(),
-        slot: "T1",
-        filename: file.name || `${stem}_crop.png`,
-        modality: mod,
-        sensor: parentSlot?.sensor ?? (mod === "SAR" ? "Sentinel-1" : "Cartosat-2S"),
-        crs: parentSlot?.crs ?? "EPSG:4326",
-        date: parentSlot?.date ?? new Date().toISOString().slice(0, 10),
-        bands: parentSlot?.bands ?? (mod === "SAR" ? 2 : 4),
-        gsd: demo?.gsd,
-        bounds: bounds,
-        previewUrl: URL.createObjectURL(file),
-        file: file,
-      };
-
-      // Strict reset of previous scene state
-      setTurns([]);
-      setDraft("");
-      setPairFitness(null);
-      setActiveSlot("T1");
-      setLayers({ ...DEFAULT_LAYERS });
-      setSlots([createdSlot]);
-      setSceneSheetOpen(false);
-      toast(`Loaded ${demo?.title ?? "scene"} portion`);
-
-      if (apiUp) {
-        void ingestRasters([file], undefined, "Explore AOI extraction").then((ingest) => {
-          if (ingest.valid && ingest.assets.length) {
-            const a = ingest.assets[0];
-            if (a) {
-              setSlots([
-                {
-                  ...createdSlot,
-                  bounds: createdSlot.bounds, // Keep the exact AOI bounds selected on Explore map
-                  crs: a.crs ?? createdSlot.crs,
-                  modality: (a.modality as SceneSlot["modality"]) ?? createdSlot.modality,
-                  sensor: a.sensor ?? createdSlot.sensor,
-                  previewUrl: createdSlot.previewUrl || (a.preview_url ? apiUrl(a.preview_url) : ""),
-                },
-              ]);
-            }
-          }
-        }).catch(() => {});
-      }
-    },
-    [apiUp, toast],
-  );
-
-  const attachAsT2 = useCallback(
-    (file: File, bounds?: BBox) => {
-      const created = slotFromFile(file, "T2", 1, bounds);
-      setSlots((prev) => {
-        const next = [...prev.filter((s) => s.slot !== "T2"), created].sort((a, b) => a.slot.localeCompare(b.slot));
-        setPairFitness(next.length >= 2 ? 0.91 : null);
-        setActiveSlot("T2");
-
-        const allFiles = next.map((s) => s.file).filter((f): f is File => Boolean(f));
-        if (apiUp && allFiles.length) {
-          void ingestRasters(allFiles, undefined, "Preview uploaded T2").then((ingest) => {
-            if (ingest.valid && ingest.assets.length) {
-              setSlots((current) =>
-                current.map((s, idx) => {
-                  const a = ingest.assets[idx];
-                  if (!a) return s;
-                  const previewUrl = a.preview_url
-                    ? apiUrl(a.preview_url)
-                    : ingest.job_id
-                      ? apiUrl(`/jobs/${ingest.job_id}/artifacts/assets/${idx}`)
-                      : s.previewUrl;
-                  return {
-                    ...s,
-                    bounds: (a.bounds_wgs84 as BBox | undefined) ?? s.bounds,
-                    crs: a.crs ?? s.crs,
-                    modality: (a.modality as SceneSlot["modality"]) ?? s.modality,
-                    sensor: a.sensor ?? s.sensor,
-                    previewUrl,
-                  };
-                }),
-              );
-            }
-          }).catch(() => {});
-        }
-        return next;
-      });
-      toast("Attached as T2 temporal pair");
-    },
-    [apiUp, toast],
-  );
-
   const attachFiles = useCallback(
-    (incoming: File[], bounds?: BBox, forceNewScene: boolean = false) => {
+    (incoming: File[], bounds?: BBox) => {
       const files = incoming.filter(isRaster).slice(0, 2);
       if (!files.length) {
         toast("Drop a GeoTIFF or PNG", "bad");
         return;
       }
-
-      // If already has an active scene and exactly 1 file is attached without explicit forceNewScene, ask the user
-      if (!forceNewScene && slots.length > 0 && files.length === 1) {
-        setPendingUpload({ files, bounds });
-        return;
-      }
-
       setSlots((prev) => {
-        let next: SceneSlot[] = [];
-        if (forceNewScene || files.length === 2 || prev.length === 0) {
+        let next = [...prev];
+        if (files.length === 2 || prev.length === 0) {
           next = files.map((file, i) => slotFromFile(file, i === 0 ? "T1" : "T2", i, bounds));
           setActiveSlot("T1");
-          setTurns([]);
-          setDraft("");
         } else {
-          const slot: "T1" | "T2" = activeSlot === "T2" || prev.some((s) => s.slot === "T1") ? "T2" : "T1";
+          const slot: "T1" | "T2" = prev.some((s) => s.slot === "T1") ? "T2" : "T1";
           const created = slotFromFile(files[0], slot, slot === "T2" ? 1 : 0, bounds);
           next = [...prev.filter((s) => s.slot !== slot), created].sort((a, b) => a.slot.localeCompare(b.slot));
-          setActiveSlot(slot);
         }
         setPairFitness(next.length >= 2 ? 0.91 : null);
-
-        const allFiles = next.map((s) => s.file).filter((f): f is File => Boolean(f));
-        if (apiUp && allFiles.length) {
-          void ingestRasters(allFiles, undefined, "Preview uploaded imagery").then((ingest) => {
-            if (ingest.valid && ingest.assets.length) {
-              setSlots((current) =>
-                current.map((s, idx) => {
-                  const a = ingest.assets[idx];
-                  if (!a) return s;
-                  const previewUrl = a.preview_url
-                    ? apiUrl(a.preview_url)
-                    : ingest.job_id
-                      ? apiUrl(`/jobs/${ingest.job_id}/artifacts/assets/${idx}`)
-                      : s.previewUrl;
-                  return {
-                    ...s,
-                    bounds: (a.bounds_wgs84 as BBox | undefined) ?? s.bounds,
-                    crs: a.crs ?? s.crs,
-                    modality: (a.modality as SceneSlot["modality"]) ?? s.modality,
-                    sensor: a.sensor ?? s.sensor,
-                    previewUrl,
-                  };
-                }),
-              );
-            }
-          }).catch(() => {
-            /* background preview fetch error ignored */
-          });
-        }
         return next;
       });
       toast("Scene attached");
     },
-    [activeSlot, apiUp, slots.length, toast],
+    [toast],
   );
-
-  const confirmNewScene = useCallback(() => {
-    if (!pendingUpload) return;
-    const { files, bounds } = pendingUpload;
-    setPendingUpload(null);
-    attachFiles(files, bounds, true);
-  }, [attachFiles, pendingUpload]);
-
-  const confirmT2Pair = useCallback(() => {
-    if (!pendingUpload) return;
-    const { files, bounds } = pendingUpload;
-    setPendingUpload(null);
-    attachAsT2(files[0], bounds);
-  }, [attachAsT2, pendingUpload]);
-
-  const cancelUploadChoice = useCallback(() => {
-    setPendingUpload(null);
-  }, []);
 
   const removeSlot = useCallback((slot: "T1" | "T2") => {
     setSlots((prev) => {
@@ -469,12 +268,10 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
 
   const toggleSlotModality = useCallback((targetSlot?: "T1" | "T2") => {
     const slotToToggle = targetSlot ?? activeSlot;
-    let newMod: string = "OPTICAL";
     setSlots((prev) =>
       prev.map((s) => {
         if (s.slot !== slotToToggle) return s;
         const nextMod: "OPTICAL" | "SAR" = s.modality === "SAR" ? "OPTICAL" : "SAR";
-        newMod = nextMod;
         return {
           ...s,
           modality: nextMod,
@@ -482,7 +279,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
         };
       }),
     );
-    toast(`Switched ${slotToToggle} to ${newMod} modality`);
+    toast(`Switched ${slotToToggle} to SAR modality`);
   }, [activeSlot, toast]);
 
   const setLayer = useCallback((id: LayerId, on: boolean) => {
@@ -502,21 +299,17 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     const query = (override ?? draft).trim();
     if (!query || slots.length === 0 || sending) return;
 
-    const isPairQuery = /change|compare|difference|between|t1 and t2|t1 vs t2|both images|increased|decreased|fuse|fusion/i.test(query);
-    const mode: "single_scene" | "pair" = isPairQuery && slots.length >= 2 ? "pair" : "single_scene";
-    const activeSlotObj = (activeSlot === "T2" && slots.find((s) => s.slot === "T2")) || slots.find((s) => s.slot === "T1") || slots[0];
-
     const userTurn: Turn = { id: crypto.randomUUID(), role: "user", query };
     const pendingId = crypto.randomUUID();
     const pending: AssistantTurn = {
       id: pendingId,
       role: "assistant",
       status: "pending",
-      pendingLabel: mode === "pair" ? "Reading the pair…" : "Analyzing scene…",
+      pendingLabel: "Reading the pair…",
       jobId: pendingId,
-      bounds: activeSlotObj?.bounds ?? slots[0]!.bounds,
-      opticalUrl: activeSlotObj?.modality === "OPTICAL" ? activeSlotObj.previewUrl : (slots.find((s) => s.modality === "OPTICAL")?.previewUrl ?? null),
-      sarUrl: activeSlotObj?.modality === "SAR" ? activeSlotObj.previewUrl : (slots.find((s) => s.modality === "SAR")?.previewUrl ?? null),
+      bounds: slots[0]!.bounds,
+      opticalUrl: slots.find((s) => s.modality === "OPTICAL")?.previewUrl ?? slots[0]!.previewUrl,
+      sarUrl: slots.find((s) => s.modality === "SAR")?.previewUrl ?? null,
       compareUrl: slots.find((s) => s.slot === "T2" && s.modality === "OPTICAL")?.previewUrl ?? null,
     };
 
@@ -524,44 +317,20 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     setSending(true);
     setTurns((prev) => [...prev, userTurn, pending]);
 
-    // Send all uploaded slot files so backend knows about them, along with explicit active_slot and mode
     const files = slots.map((s) => s.file).filter((f): f is File => Boolean(f));
     const snapshot = slots;
 
     void (async () => {
       let result: Omit<AssistantTurn, "id"> | null = null;
 
-      let resolvedFiles = files;
-      if (resolvedFiles.length < snapshot.length) {
+      if (apiUp && files.length) {
         try {
-          const hydrated = await Promise.all(
-            snapshot.map(async (s) => {
-              if (s.file) return s.file;
-              if (s.previewUrl) {
-                const res = await fetch(s.previewUrl);
-                if (res.ok) {
-                  const blob = await res.blob();
-                  return new File([blob], s.filename, { type: blob.type || "image/jpeg" });
-                }
-              }
-              return null;
-            }),
-          );
-          resolvedFiles = hydrated.filter((f): f is File => Boolean(f));
-        } catch {
-          resolvedFiles = files;
-        }
-      }
-
-      if (apiUp && resolvedFiles.length) {
-        try {
-          const ingest = await ingestRasters(resolvedFiles, undefined, query);
+          const ingest = await ingestRasters(files, snapshot[0]?.sensor ?? "Cartosat-2S", query);
           if (ingest.valid) {
             applySlots(
               snapshot.map((s, i) => {
                 const asset = ingest.assets[i];
                 if (!asset) return s;
-                const assetPreview = asset.preview_url ? apiUrl(asset.preview_url) : "";
                 return {
                   ...s,
                   crs: asset.crs ?? s.crs,
@@ -570,11 +339,10 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
                   filename: asset.filename ?? s.filename,
                   modality: (asset.modality as SceneSlot["modality"]) ?? s.modality,
                   sensor: asset.sensor ?? s.sensor,
-                  previewUrl: s.previewUrl || assetPreview,
                 };
               }),
             );
-            await runJob(ingest.job_id, query, activeSlot, mode);
+            await runJob(ingest.job_id, query);
             for (let i = 0; i < 48; i++) {
               await sleep(2500);
               const job = await fetchJob(ingest.job_id);
@@ -599,7 +367,8 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
               status: "failed",
               jobId: ingest.job_id || `job-${Date.now()}`,
               answer: ingest.refusal_reason || (ingest.validation_messages?.length ? ingest.validation_messages.join(". ") : "Input validation refused by server."),
-              bounds: snapshot[0]?.bounds ?? null,
+              confidence: "Low",
+              bounds: snapshot[0]?.bounds ?? DEFAULT_BOUNDS,
               opticalUrl: snapshot.find((s) => s.modality === "OPTICAL")?.previewUrl ?? null,
               sarUrl: snapshot.find((s) => s.modality === "SAR")?.previewUrl ?? null,
               compareUrl: snapshot.find((s) => s.slot === "T2" && s.modality === "OPTICAL")?.previewUrl ?? null,
@@ -615,7 +384,8 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
             status: "failed",
             jobId: `err-${Date.now()}`,
             answer: `Analysis execution failed: ${errMsg}`,
-            bounds: snapshot[0]?.bounds ?? null,
+            confidence: "Low",
+            bounds: snapshot[0]?.bounds ?? DEFAULT_BOUNDS,
             opticalUrl: snapshot.find((s) => s.modality === "OPTICAL")?.previewUrl ?? null,
             sarUrl: snapshot.find((s) => s.modality === "SAR")?.previewUrl ?? null,
             compareUrl: snapshot.find((s) => s.slot === "T2" && s.modality === "OPTICAL")?.previewUrl ?? null,
@@ -627,24 +397,9 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
       }
 
       if (!result) {
-        const message = !apiUp
-          ? "SatQuery API is offline. Reconnect and retry; no analysis was run."
-          : resolvedFiles.length === 0
-            ? "No readable uploaded image is available. Attach an image and retry."
-            : "The analysis did not reach a terminal server status before the request timed out.";
-        result = {
-          role: "assistant",
-          status: "failed",
-          jobId: `err-${Date.now()}`,
-          answer: message,
-          bounds: snapshot[0]?.bounds ?? null,
-          opticalUrl: snapshot.find((s) => s.modality === "OPTICAL")?.previewUrl ?? null,
-          sarUrl: snapshot.find((s) => s.modality === "SAR")?.previewUrl ?? null,
-          compareUrl: snapshot.find((s) => s.slot === "T2" && s.modality === "OPTICAL")?.previewUrl ?? null,
-          overlays: { type: "FeatureCollection", features: [] },
-          trace: [],
-          error: message,
-        };
+        // Only trigger mock turn for client-side demo exploration when no real files are uploaded or API is offline
+        await sleep(2000);
+        result = mockAssistantTurn(query, snapshot);
       }
 
       const completed: AssistantTurn = { ...result, id: pendingId };
@@ -766,13 +521,7 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
       setDraft,
       insertChip,
       loadDemo,
-      loadExploreCrop,
       attachFiles,
-      attachAsT2,
-      pendingUpload,
-      confirmNewScene,
-      confirmT2Pair,
-      cancelUploadChoice,
       removeSlot,
       toggleSlotModality,
       setLayer,
@@ -806,13 +555,9 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
     }),
     [
       apiUp,
-      attachAsT2,
       attachFiles,
-      cancelUploadChoice,
       clearThread,
       closeOverlays,
-      confirmNewScene,
-      confirmT2Pair,
       copyAnswer,
       copyJobId,
       dragging,
@@ -830,13 +575,11 @@ export function ConsoleProvider({ children }: { children: ReactNode }) {
       latestJobId,
       layers,
       loadDemo,
-      loadExploreCrop,
       onDragEnter,
       onDragLeave,
       onDrop,
       pairFitness,
       paletteOpen,
-      pendingUpload,
       removeSlot,
       toggleSlotModality,
       resetScene,

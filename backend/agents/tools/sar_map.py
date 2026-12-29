@@ -14,7 +14,7 @@ from backend.services.sar_analyzer import (
     render_sar_visualization_products,
 )
 from backend.services.sar_ben import BenS1Classifier
-from backend.logger import logging
+from src.logger import logging
 
 
 class SarMapTool(BaseTool):
@@ -35,10 +35,7 @@ class SarMapTool(BaseTool):
         scene_stats: dict[str, Any] = {}
         if path.suffix.lower() in {".tif", ".tiff"} and path.is_file():
             try:
-                with rasterio.open(path) as src:
-                    has_dual_pol = src.count >= 2
-                if has_dual_pol:
-                    scene_stats = compute_sar_scene_statistics(path)
+                scene_stats = compute_sar_scene_statistics(path)
             except Exception as exc:
                 logging.warning(f"[SAR] backscatter stats failed: {exc}")
 
@@ -66,30 +63,9 @@ class SarMapTool(BaseTool):
                 logging.warning(f"[SAR] visualization failed: {exc}")
 
         answer = _prose(question, scene_stats, tags, backend)
-        if not scene_stats and not tags:
-            raise RuntimeError(
-                "SAR analysis is unavailable: no calibrated VV/VH statistics or reBEN classification evidence was produced."
-            )
         talk = _try_gemma_talk(path, question, answer)
         if talk:
             answer = f"{talk}\n\n{answer}"
-
-        analysis_objects = []
-        for tag in tags:
-            analysis_objects.append({
-                "object_id": f"obj_sar_{tag['name'].lower().replace(' ', '_')}",
-                "target": tag["name"],
-                "modality": "SAR",
-                "sensor": "Sentinel-1",
-                "scene_id": params.get("scene_id"),
-                "asset_id": params.get("asset_id"),
-                "geometry": None,
-                "label": tag["name"],
-                "confidence": float(tag["score"]),
-                "source_model": "reBEN-ResNet50-S1",
-                "provenance": {"tool": "sar_map", "backend": backend},
-                "properties": {"tag_type": "scene_class"},
-            })
 
         return {
             "backend": backend,
@@ -98,7 +74,6 @@ class SarMapTool(BaseTool):
             "modality": "SAR",
             "scene_statistics": scene_stats,
             "scene_tags": tags,
-            "analysis_objects": analysis_objects,
             "visualizations": visualizations,
             "status": "success",
         }
@@ -116,24 +91,24 @@ def _prose(question: str, stats: dict[str, Any], tags: list[dict[str, Any]], bac
     lines = [
         f"**Query:** {question}",
         "",
-        "**SAR Scene Interpretation & Classification** ("
+        "**S1 specialist** ("
         + (
-            "reBEN ResNet50 · Sentinel-1 · trained on BigEarthNet v2 S1"
+            "reBEN ResNet50 · Sentinel-1 · trained on BigEarthNet v2"
             if backend.startswith("reben")
-            else "Sentinel-1 VV/VH dual-pol backscatter statistics"
+            else "VV/VH backscatter"
         )
         + ")",
     ]
     if stats:
         lines.append(
-            f"**Radiometric Distribution:** Built-up {stats.get('urban_percent', 0)}% · water {stats.get('water_percent', 0)}% · "
+            f"Built-up {stats.get('urban_percent', 0)}% · water {stats.get('water_percent', 0)}% · "
             f"vegetation {stats.get('vegetation_percent', 0)}% · other {stats.get('other_percent', 0)}% "
-            f"(Mean VV: {stats.get('mean_vv_db')} dB / VH: {stats.get('mean_vh_db')} dB)."
+            f"(VV {stats.get('mean_vv_db')} dB / VH {stats.get('mean_vh_db')} dB)."
         )
     if tags:
         lines.append("")
-        lines.append("**Scene Classification Tags** (BigEarthNet-19 · S1-trained ResNet50)")
-        lines.append(" · ".join(f"{t['name']} ({int(t['score'] * 100)}%)" for t in tags))
+        lines.append("**Scene tags** (BigEarthNet-19 · S1-trained ResNet50)")
+        lines.append(" · ".join(f"{t['name']} {int(t['score'] * 100)}" for t in tags))
     return "\n\n".join(lines)
 
 

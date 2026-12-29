@@ -8,9 +8,8 @@ The agent decides WHAT to run. Specialists analyse. GIS says WHERE.
 
 | Document | Freezes |
 |---|---|
-| [Current architecture](./CURRENT_ARCHITECTURE.md) | Implemented models, capability matrix, graph paths, adaptation provenance |
-| [System architecture archive](./SatQuery_AI_System_Architecture.md) | Earlier proposal material (not the runtime contract) |
-| [Analyze API spec](./api-spec.md) | JobView and HTTP surface (legacy examples are marked) |
+| [System architecture](./SatQuery_AI_System_Architecture.md) | Models, frozen LangGraph, session store, product locks |
+| [Analyze API spec](./api-spec.md) | JobView, HTTP surface, question chips, InternVL id |
 | [Database architecture](./database_architecture.md) | PostGIS ER, disk layout, no rasters in BLOBs |
 | [Input classification](./input_classification_and_preprocessing.md) | Gate, modalities, pair-fitness |
 
