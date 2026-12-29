@@ -47,6 +47,7 @@ def create_job_record(
     input_mode: str,
     task: str,
     project_id: uuid.UUID | None = None,
+    owner_id: uuid.UUID | None = None,
     status: str = "running",
 ) -> Job:
     db = SessionLocal()
@@ -57,6 +58,8 @@ def create_job_record(
             existing.input_mode = input_mode or existing.input_mode
             existing.task = task or existing.task
             existing.status = status
+            if existing.owner_id is None and owner_id is not None:
+                existing.owner_id = owner_id
             if status == "running" and existing.started_at is None:
                 existing.started_at = _utcnow()
             db.commit()
@@ -65,6 +68,7 @@ def create_job_record(
         job = Job(
             id=_as_uuid(job_id),
             project_id=project_id,
+            owner_id=owner_id,
             session_id=_as_uuid(session_id),
             query=query,
             input_mode=input_mode,

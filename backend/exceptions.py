@@ -44,6 +44,10 @@ class UnsupportedFormatError(SatQueryBaseException):
     """Raised when an unsupported file format or raster encoding is provided."""
 
 
+class UploadLimitError(SatQueryBaseException):
+    """Raised when upload count or byte limits are exceeded."""
+
+
 class InvalidRasterError(SatQueryBaseException):
     """Raised when a raster file is corrupt, unreadable, or contains invalid dimensions/bands."""
 

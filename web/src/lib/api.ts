@@ -30,6 +30,28 @@ async function parseError(response: Response): Promise<string> {
   return `${response.status} ${response.statusText}`;
 }
 
+export async function login(email: string, password: string): Promise<void> {
+  const form = new URLSearchParams({ username: email, password });
+  const response = await fetch(apiUrl("/api/v1/auth/login"), {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: form,
+  });
+  if (!response.ok) throw new Error(await parseError(response));
+}
+
+export async function register(email: string, password: string): Promise<void> {
+  const form = new URLSearchParams({ username: email, password });
+  const response = await fetch(apiUrl("/api/v1/auth/register"), {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: form,
+  });
+  if (!response.ok) throw new Error(await parseError(response));
+}
+
 export async function fetchHealth() {
   const response = await fetch(apiUrl("/health"));
   if (!response.ok) throw new Error(await parseError(response));

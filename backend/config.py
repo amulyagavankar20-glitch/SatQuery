@@ -36,7 +36,7 @@ class Settings(BaseSettings):
     DB_ECHO: bool = False
 
     # Security & JWT
-    JWT_SECRET_KEY: str = "development-only-change-me"
+    JWT_SECRET_KEY: str | None = None
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 1440
 
@@ -81,6 +81,11 @@ class Settings(BaseSettings):
 
     # CORS
     CORS_ORIGINS: str = "http://localhost:5173,http://127.0.0.1:5173"
+    MAX_UPLOAD_FILE_BYTES: int = 104857600
+    MAX_UPLOAD_TOTAL_BYTES: int = 262144000
+    MAX_UPLOAD_FILES: int = 4
+    RATE_LIMIT_REQUESTS: int = 120
+    RATE_LIMIT_WINDOW_SECONDS: int = 60
 
     @property
     def cors_origin_list(self) -> list[str]:
@@ -98,8 +103,10 @@ class Settings(BaseSettings):
             # Fallback to primary for replica if not explicitly set
             self.DATABASE_REPLICA_URL = self.DATABASE_URL
 
-        if not self.JWT_SECRET_KEY or not self.JWT_SECRET_KEY.strip():
-            raise ValueError("JWT_SECRET_KEY must be configured in environment or .env file.")
+        if self.ENVIRONMENT.lower() == "development":
+            self.JWT_SECRET_KEY = self.JWT_SECRET_KEY or "development-only-change-me"
+        elif not self.JWT_SECRET_KEY or len(self.JWT_SECRET_KEY) < 32:
+            raise ValueError("JWT_SECRET_KEY must contain at least 32 characters outside development.")
 
         if not self.OPENROUTER_API_KEY and self.QWEN_API_KEY:
             self.OPENROUTER_API_KEY = self.QWEN_API_KEY

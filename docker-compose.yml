@@ -5,7 +5,7 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-satquery}
       POSTGRES_USER: ${POSTGRES_USER:-satquery}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env or the environment}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-satquery-development-password}
     ports:
       - "${POSTGRES_EXPOSE_PORT:-5433}:5432"
     volumes:
@@ -22,15 +22,15 @@ services:
       dockerfile: Dockerfile
     restart: unless-stopped
     environment:
-      ENVIRONMENT: production
+      ENVIRONMENT: ${ENVIRONMENT:-development}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
       POSTGRES_DB: ${POSTGRES_DB:-satquery}
       POSTGRES_USER: ${POSTGRES_USER:-satquery}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env or the environment}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-satquery-development-password}
       DATABASE_URL: ""
-      JWT_SECRET_KEY: ${JWT_SECRET_KEY:?Set JWT_SECRET_KEY in .env or the environment}
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-development-only-change-me}
       JWT_ALGORITHM: ${JWT_ALGORITHM:-HS256}
       ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-1440}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
@@ -42,6 +42,11 @@ services:
       BIT_WEIGHTS_PATH: /app/models/BIT_LEVIR_model.onnx
       BEN_S1_WEIGHTS_PATH: /app/weights/specialists/ben_s1
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5173,http://127.0.0.1:5173,http://localhost:8080,http://127.0.0.1:8080}
+      MAX_UPLOAD_FILE_BYTES: ${MAX_UPLOAD_FILE_BYTES:-104857600}
+      MAX_UPLOAD_TOTAL_BYTES: ${MAX_UPLOAD_TOTAL_BYTES:-262144000}
+      MAX_UPLOAD_FILES: ${MAX_UPLOAD_FILES:-4}
+      RATE_LIMIT_REQUESTS: ${RATE_LIMIT_REQUESTS:-120}
+      RATE_LIMIT_WINDOW_SECONDS: ${RATE_LIMIT_WINDOW_SECONDS:-60}
       UVICORN_WORKERS: 1
     ports:
       - "${API_PORT:-8000}:8000"

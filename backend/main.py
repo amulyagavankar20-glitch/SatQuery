@@ -1,9 +1,13 @@
 from typing import Any
 from contextlib import asynccontextmanager
 from pathlib import Path
+from collections import deque
+import time
 
 from fastapi import FastAPI
+from fastapi import Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 
 from backend.api import jobs
@@ -53,6 +57,44 @@ app = FastAPI(
 )
 
 app.add_middleware(RequestTrackingMiddleware)
+
+_rate_windows: dict[tuple[str, str], deque[float]] = {}
+
+
+@app.middleware("http")
+async def rate_limit_requests(request: Request, call_next):
+    client = request.client.host if request.client else "unknown"
+    path = request.url.path
+    if path == "/ingest":
+        try:
+            declared_size = int(request.headers.get("content-length", "0"))
+        except ValueError:
+            declared_size = 0
+        if declared_size > settings.MAX_UPLOAD_TOTAL_BYTES + 1024 * 1024:
+            return JSONResponse(status_code=413, content={"detail": "Upload request exceeds the configured size limit."})
+    if path.startswith("/api/v1/auth/"):
+        bucket, limit = "auth", 10
+    elif path == "/ingest":
+        bucket, limit = "ingest", 5
+    elif path == "/run":
+        bucket, limit = "run", 20
+    else:
+        bucket, limit = "general", settings.RATE_LIMIT_REQUESTS
+    now = time.monotonic()
+    key = (client, bucket)
+    window = _rate_windows.setdefault(key, deque())
+    cutoff = now - settings.RATE_LIMIT_WINDOW_SECONDS
+    while window and window[0] <= cutoff:
+        window.popleft()
+    if len(window) >= limit:
+        retry_after = max(1, int(settings.RATE_LIMIT_WINDOW_SECONDS - (now - window[0])))
+        return JSONResponse(
+            status_code=429,
+            content={"detail": "Rate limit exceeded. Retry after the current window."},
+            headers={"Retry-After": str(retry_after)},
+        )
+    window.append(now)
+    return await call_next(request)
 
 app.add_middleware(
     CORSMiddleware,
