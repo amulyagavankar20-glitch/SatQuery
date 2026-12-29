@@ -13,7 +13,6 @@ htmlcov
 logs
 data
 weights
-BIT_CD
 tests
 docs
 web/node_modules
