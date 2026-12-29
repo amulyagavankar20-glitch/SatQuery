@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Outlet, RouterProvider, createRootRoute, createRoute, createRouter } from "@tanstack/react-router";
 
 import { GlobalOverlays } from "@/components/GlobalOverlays";
+import { AuthGate } from "@/components/AuthGate";
 import { isDemoId } from "@/lib/demos";
 import type { DemoId } from "@/lib/types";
 import { AboutPage } from "@/pages/AboutPage";
@@ -19,10 +20,12 @@ const queryClient = new QueryClient({
 
 function RootLayout() {
   return (
-    <ConsoleProvider>
-      <Outlet />
-      <GlobalOverlays />
-    </ConsoleProvider>
+    <AuthGate>
+      <ConsoleProvider>
+        <Outlet />
+        <GlobalOverlays />
+      </ConsoleProvider>
+    </AuthGate>
   );
 }
 

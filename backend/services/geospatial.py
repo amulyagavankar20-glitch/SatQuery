@@ -14,7 +14,7 @@ from shapely.geometry import box
 
 from backend.exceptions import InvalidRasterError
 from backend.schemas import SpatialRelationship, TemporalRelationship
-from src.logger import logging
+from backend.logger import logging
 
 
 def extract_raster_metadata(file_path: str | Path) -> dict[str, Any]:
@@ -29,25 +29,21 @@ def extract_raster_metadata(file_path: str | Path) -> dict[str, Any]:
     try:
         with rasterio.open(path) as src:
             bounds = [src.bounds.left, src.bounds.bottom, src.bounds.right, src.bounds.top]
-            crs_str = src.crs.to_string() if src.crs else "EPSG:4326"
+            has_georef = src.crs is not None and not getattr(src.transform, "is_identity", False)
+            crs_str = src.crs.to_string() if has_georef else None
             
             # Compute WGS84 bounds
             bounds_wgs84 = None
-            if src.crs:
+            if has_georef:
                 try:
                     if src.crs.is_geographic:
                         bounds_wgs84 = bounds
                     else:
-                        bounds_wgs84 = list(transform_bounds(src.crs, "EPSG:4326", *bounds))
+                        transformed = list(transform_bounds(src.crs, "EPSG:4326", *bounds))
+                        if -180.0 <= transformed[0] <= 180.0 and -90.0 <= transformed[1] <= 90.0:
+                            bounds_wgs84 = transformed
                 except Exception as e:
                     logging.warning(f"Could not transform bounds to WGS84: {e}")
-                    bounds_wgs84 = None
-
-            if bounds_wgs84 and len(bounds_wgs84) == 4:
-                minx, miny, maxx, maxy = bounds_wgs84
-                if not (-180 <= minx <= 180 and -90 <= miny <= 90 and -180 <= maxx <= 180 and -90 <= maxy <= 90):
-                    logging.warning(f"Calculated bounds_wgs84 is out of WGS84 range: {bounds_wgs84}")
-                    bounds_wgs84 = None
 
             # Extract tags and metadata
             tags = src.tags()

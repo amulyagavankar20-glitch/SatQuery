@@ -1,15 +1,14 @@
-
-"""SatQuery AI — LangGraph Stage 4 Orchestration Graph.
-
+"""SatQuery AI — LangGraph Orchestration Graph.
+ 
 ARCHITECTURE RULES ENFORCED HERE:
 - ONE canonical GraphState imported from backend.agents.state (TypedDict).
   This file does NOT define a second GraphState.
-- query_router MUST invoke QwenRouter via Ollama. Failure produces refusal.
+- query_router invokes VLMRouter via OpenRouter (with deterministic fallback).
+- report_generator synthesizes final answers via FinalReasoner.
 - tool_selector MUST validate against the PostgreSQL ToolRegistry.
   db_session must never be None.
 - run_tool must receive a real database session.
-- preprocess calls the Stage 3 preprocessing wrapper (run_preprocessing).
-- geochat_describe has its own separate tool interface.
+- preprocess calls the preprocessing wrapper (run_preprocessing).
 - Confidence is computed from evidence signals, NOT fabricated.
 - evidence_fusion consumes validated tool outputs.
 - Failed/refused executions are never marked COMPLETED.
@@ -17,9 +16,10 @@ ARCHITECTURE RULES ENFORCED HERE:
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
 from typing import Any, cast
 from collections.abc import Mapping
-from concurrent.futures import ThreadPoolExecutor
 
 from langgraph.graph import StateGraph, END
 
@@ -30,12 +30,11 @@ from backend.agents.state import GraphState          # ← canonical, single def
 from backend.agents.tools.base import ToolResult
 from backend.agents.tools.executor import run_tool
 from backend.agents.tool_selector import ToolSelector, ToolSelectorError
-from backend.agents.router import QwenRouter, QwenRouterError
+from backend.agents.router import RouterError, VLMRouter
 from backend.agents.output_validation import validate_output
 from backend.agents.tools.preprocessing import run_preprocessing
 from backend.schemas import RouteRequest
-from backend.agents.planner import build_plan
-from backend.agents.final_reasoner import synthesize_final_answer
+from backend.logger import logging
 
 
 # ---------------------------------------------------------------------------
@@ -102,8 +101,78 @@ def _visited_nodes(state: GraphState) -> list[str]:
 # Node implementations
 # ---------------------------------------------------------------------------
 
+def _check_modality_intent_mismatch(
+    query: str,
+    input_class: str,
+    assets: list[Any] | None = None,
+) -> tuple[str | None, str | None]:
+    """
+    Detect modality mismatch between query demands and input assets.
+    Returns: (action, message) where action is:
+    - None: fully compatible
+    - "RECOVER_TO_OPTICAL": user requested SAR on an optical asset, but the task is a generic visual intent that can be safely recovered
+    - "RECOVER_TO_SAR": user requested optical on a SAR asset, but the task is a generic visual intent that can be safely recovered
+    - "REFUSE": unrecoverable hard mismatch (e.g. asking for SAR radar backscatter/polarimetry on optical, or NDVI/RGB on SAR)
+    """
+    ql = query.lower()
+    sar_physics_terms = ("backscatter", "dual-pol", "polarimetric", "polarization", "cross-pol", "co-pol", "speckle", "vv", "vh", "interferometry", "surface roughness", "radar amplitude", "dielectric")
+    optical_spectral_terms = ("ndvi", "rgb", "true color", "true-color", "multispectral", "spectral band", "red edge", "swir")
+    fusion_terms = ("optical and sar", "sar and optical", "fuse", "fusion")
+
+    is_fusion_query = any(term in ql for term in fusion_terms)
+    if is_fusion_query:
+        return None, None
+
+    # Determine asset modalities
+    asset_modalities = set()
+    normalized_input_class = (input_class or "").upper()
+    if normalized_input_class in ("SINGLE_OPTICAL", "BI_TEMPORAL", "BI_TEMPORAL_OPTICAL", "OPTICAL"):
+        asset_modalities.add("OPTICAL")
+    elif normalized_input_class in ("SINGLE_SAR", "BI_TEMPORAL_SAR", "SAR"):
+        asset_modalities.add("SAR")
+    elif normalized_input_class in ("OPTICAL_SAR_PAIR", "OPTICAL_SAR"):
+        asset_modalities.add("OPTICAL")
+        asset_modalities.add("SAR")
+
+    if assets:
+        for a in assets:
+            if isinstance(a, dict):
+                m = str(a.get("modality") or "").upper()
+                fn = str(a.get("filename") or a.get("file_path") or "").lower()
+                if m:
+                    asset_modalities.add(m)
+                if "s2_" in fn or "sentinel-2" in fn or "cartosat" in fn:
+                    asset_modalities.add("OPTICAL")
+                elif "s1_" in fn or "sentinel-1" in fn:
+                    asset_modalities.add("SAR")
+            elif isinstance(a, str):
+                fn = a.lower()
+                if "s2_" in fn or "sentinel-2" in fn or "cartosat" in fn:
+                    asset_modalities.add("OPTICAL")
+                elif "s1_" in fn or "sentinel-1" in fn:
+                    asset_modalities.add("SAR")
+
+    is_optical_asset = "OPTICAL" in asset_modalities and "SAR" not in asset_modalities
+    is_sar_asset = "SAR" in asset_modalities and "OPTICAL" not in asset_modalities
+
+    # Case 1: Query contains SAR wording on an Optical-only asset
+    sar_mention = any(term in ql for term in ("sar", "radar", "sentinel-1", "s1"))
+    if is_optical_asset and (sar_mention or any(term in ql for term in sar_physics_terms)):
+        if any(term in ql for term in sar_physics_terms):
+            return "REFUSE", "This operation requires SAR/radar data (e.g. backscatter/polarimetry), but the current asset is optical imagery."
+        return "RECOVER_TO_OPTICAL", "Your uploaded image is optical, not SAR. I'll analyze it as an optical image."
+
+    # Case 2: Query contains Optical wording on a SAR-only asset
+    optical_mention = any(term in ql for term in ("optical", "rgb", "true color", "true-color", "multispectral", "sentinel-2", "s2", "cartosat"))
+    if is_sar_asset and (optical_mention or any(term in ql for term in optical_spectral_terms)):
+        if any(term in ql for term in optical_spectral_terms):
+            return "REFUSE", "NDVI and visible RGB spectral bands require multispectral optical imagery, but the current asset is SAR radar imagery."
+        return "RECOVER_TO_SAR", "Your uploaded image is SAR/radar, not optical. I'll analyze it as a SAR image."
+
+    return None, None
+
+
 def input_validator(state: GraphState) -> dict[str, Any]:
-    _record_event(state, "INPUT_VALIDATED", "input_validator")
     updates = _visit(state, "input_validator")
 
     query = state.get("user_query", "")
@@ -117,6 +186,45 @@ def input_validator(state: GraphState) -> dict[str, Any]:
         _record_event(state, "REFUSED", "input_validator", message="Empty query")
         return updates
 
+    input_class_val = state.get("input_class") or ""
+    if not input_class_val and state.get("asset_metadata"):
+        input_class_val = str(state["asset_metadata"].get("input_class", ""))
+
+    assets = state.get("assets", [])
+    active_slot = state.get("active_slot") or (state.get("asset_metadata") or {}).get("active_slot")
+    mode_hint = state.get("mode") or (state.get("asset_metadata") or {}).get("mode")
+
+    action, mismatch_msg = _check_modality_intent_mismatch(query, input_class_val, assets)
+    if action == "REFUSE":
+        warnings.append(mismatch_msg or "Modality mismatch")
+        updates["warnings"] = warnings
+        updates["status"] = "refused"
+        updates["refusal_reason"] = mismatch_msg
+        _record_event(state, "REFUSED", "input_validator", message=mismatch_msg)
+        return updates
+
+    effective_query = query
+    if action in ("RECOVER_TO_OPTICAL", "RECOVER_TO_SAR"):
+        warnings.append(mismatch_msg or "Modality recovered")
+        updates["modality_recovery_note"] = mismatch_msg
+        _record_event(state, "MODALITY_RECOVERED", "input_validator", message=mismatch_msg)
+        if action == "RECOVER_TO_OPTICAL":
+            effective_query = re.sub(r"\b(sar|radar|sentinel-1|s1)\b", "optical", query, flags=re.IGNORECASE)
+        elif action == "RECOVER_TO_SAR":
+            effective_query = re.sub(r"\b(optical|true color|rgb|sentinel-2|s2|cartosat)\b", "SAR", query, flags=re.IGNORECASE)
+
+    # Build explicit structured QueryPlan
+    from backend.agents.query_plan import build_query_plan
+    query_plan = build_query_plan(
+        query=effective_query,
+        active_slot=active_slot,
+        mode_hint=mode_hint,
+        manifest=state.get("asset_metadata"),
+    )
+    updates["query_plan"] = query_plan.model_dump()
+    updates["mode"] = query_plan.mode
+
+    _record_event(state, "INPUT_VALIDATED", "input_validator")
     updates["status"] = "running"
     updates["warnings"] = warnings
     return updates
@@ -125,31 +233,111 @@ def input_validator(state: GraphState) -> dict[str, Any]:
 def metadata_parser(state: GraphState) -> dict[str, Any]:
     _record_event(state, "METADATA_PARSED", "metadata_parser")
     updates = _visit(state, "metadata_parser")
-    # Normalise input_class from asset_metadata if not already set
     if not state.get("input_class") and state.get("asset_metadata"):
         updates["input_class"] = state["asset_metadata"].get("input_class", "")  # type: ignore[index]
+    if "query_plan" not in state:
+        from backend.agents.query_plan import build_query_plan
+        active_slot = state.get("active_slot") or (state.get("asset_metadata") or {}).get("active_slot")
+        mode_hint = state.get("mode") or (state.get("asset_metadata") or {}).get("mode")
+        query_plan = build_query_plan(
+            query=state.get("user_query", ""),
+            active_slot=active_slot,
+            mode_hint=mode_hint,
+            manifest=state.get("asset_metadata"),
+        )
+        updates["query_plan"] = query_plan.model_dump()
+        updates["mode"] = query_plan.mode
     return updates
 
 
+def _is_pair_query(query: str) -> bool:
+    q = query.lower()
+    pair_keywords = [
+        "change", "changes", "difference", "differences", "compare", "comparison", "between",
+        "what changed", "explain the changes", "explain me the changes",
+        "increased", "decreased", "construction increased",
+        "fuse", "fusion", "optical and sar", "sar and optical",
+        "t1 and t2", "t1 vs t2", "both images", "pair", "temporal"
+    ]
+    return any(k in q for k in pair_keywords)
+
+
+def _is_single_scene_query(query: str) -> bool:
+    q = query.lower()
+    single_keywords = [
+        "explain", "describe", "water", "highlight", "what is",
+        "how much", "identify", "classify", "land-cover", "land cover",
+        "what objects", "objects", "caption", "overview", "urban", "built"
+    ]
+    return any(k in q for k in single_keywords)
+
+
+def _requires_pair_evaluation(state: GraphState) -> bool:
+    query = state.get("user_query", "")
+    query_plan = state.get("query_plan") or {}
+    mode = state.get("mode") or (state.get("asset_metadata") or {}).get("mode") or query_plan.get("mode")
+    input_class = state.get("input_class") or ""
+
+    if mode == "single_scene":
+        return False
+    if mode == "pair":
+        return True
+
+    if _is_pair_query(query):
+        return True
+
+    if _is_single_scene_query(query) and not _is_pair_query(query):
+        return False
+
+    return input_class in (InputClass.BI_TEMPORAL.value, InputClass.OPTICAL_SAR.value, "BI_TEMPORAL_OPTICAL")
+
+
 def pair_fitness_gate(state: GraphState) -> dict[str, Any]:
-    _record_event(state, "PAIR_FITNESS_CHECKED", "pair_fitness_gate")
     updates = _visit(state, "pair_fitness_gate")
-    fitness = state.get("pair_fitness") or {}
-    classification = (state.get("asset_metadata") or {}).get("classification") or {}
-    valid = classification.get("valid", True) if isinstance(classification, dict) else True
-    overlap_ok = fitness.get("has_sufficient_overlap", fitness.get("valid", True)) if isinstance(fitness, dict) else True
-    if not valid or not overlap_ok:
-        reason = (
-            classification.get("refusal_reason") or fitness.get("refusal_reason") or
-            "The supplied image pair is not fit for a temporal comparison."
-        )
-        updates.update({"status": "refused", "refusal_reason": reason})
+    query = state.get("user_query", "")
+    input_class_val = state.get("input_class") or ""
+    assets = state.get("assets", [])
+    warnings: list[str] = list(state.get("warnings", []))  # type: ignore[arg-type]
+
+    # Enforce temporal pair availability
+    if _is_pair_query(query) and len(assets) < 2:
+        reason = "I have T1 loaded, but T2 is not paired yet. Upload or select the second image to perform temporal change analysis."
+        warnings.append(reason)
+        updates["warnings"] = warnings
+        updates["status"] = "refused"
+        updates["refusal_reason"] = reason
         _record_event(state, "REFUSED", "pair_fitness_gate", message=reason)
+        return updates
+
+    # Enforce modality intent compatibility
+    action, mismatch_msg = _check_modality_intent_mismatch(query, input_class_val, assets)
+    if action == "REFUSE":
+        warnings.append(mismatch_msg or "Modality mismatch")
+        updates["warnings"] = warnings
+        updates["status"] = "refused"
+        updates["refusal_reason"] = mismatch_msg
+        _record_event(state, "REFUSED", "pair_fitness_gate", message=mismatch_msg)
+        return updates
+
+    # Check pair fitness metadata if multi-image pair
+    pair_fitness = state.get("pair_fitness")
+    if pair_fitness and isinstance(pair_fitness, dict) and len(assets) >= 2:
+        has_overlap = pair_fitness.get("has_sufficient_overlap")
+        if has_overlap is False or pair_fitness.get("compatible") is False:
+            reason = pair_fitness.get("reason") or "Insufficient spatial overlap between image pair."
+            warnings.append(reason)
+            updates["warnings"] = warnings
+            updates["status"] = "refused"
+            updates["refusal_reason"] = reason
+            _record_event(state, "REFUSED", "pair_fitness_gate", message=reason)
+            return updates
+
+    _record_event(state, "PAIR_FITNESS_CHECKED", "pair_fitness_gate")
     return updates
 
 
 def query_router(state: GraphState) -> dict[str, Any]:
-    """Route the query by invoking QwenRouter via Ollama.
+    """Route the query by invoking VLMRouter.
 
     MUST NOT read metadata["task"] as a routing shortcut.
     MUST NOT default unknown/failed routing to SINGLE_VQA.
@@ -158,8 +346,7 @@ def query_router(state: GraphState) -> dict[str, Any]:
     updates = _visit(state, "query_router")
 
     # Allow test injection: if state carries a pre-resolved task directly in
-    # a field called "injected_task", use it (set only by tests that need to
-    # bypass Qwen without a live Ollama server). Never use metadata["task"].
+    # a field called "injected_task", use it. Never use metadata["task"].
     injected_task: str | None = state.get("injected_task")  # type: ignore[attr-defined]
     if injected_task is not None:
         if injected_task in RouterTask.__members__:
@@ -187,9 +374,10 @@ def query_router(state: GraphState) -> dict[str, Any]:
                           message=f"Unknown injected_task: {injected_task}")
             return updates
 
-    # Production path: call QwenRouter (sync — graph nodes are not async)
-    router = QwenRouter()
-    manifest = state.get("asset_metadata") or {}
+    # Production path: call VLMRouter (sync — graph nodes are not async)
+    router = VLMRouter()
+    manifest = dict(state.get("asset_metadata") or {})
+    manifest["input_class"] = state.get("input_class") or manifest.get("input_class")
     request = RouteRequest(
         query=state.get("user_query", ""),
         manifest=manifest,
@@ -199,7 +387,7 @@ def query_router(state: GraphState) -> dict[str, Any]:
         updates["route"] = route_response
         updates["detected_task"] = route_response.task.value
         input_class_val = state.get("input_class", "SINGLE_OPTICAL")
-        selected_path = ToolSelector.TASK_TO_TOOLS.get(route_response.task, [])
+        selected_path = [tool.value for tool in route_response.tools]
         _record_event(
             state,
             "QUERY_ROUTED",
@@ -211,7 +399,7 @@ def query_router(state: GraphState) -> dict[str, Any]:
                 "selected_path": selected_path,
             },
         )
-    except QwenRouterError as exc:
+    except RouterError as exc:
         updates["status"] = "refused"
         updates["refusal_reason"] = f"Routing failed: {exc}"
         _record_event(state, "REFUSED", "query_router", message=str(exc))
@@ -235,6 +423,16 @@ def tool_selector(state: GraphState) -> dict[str, Any]:
     input_class_value = state.get("input_class", "SINGLE_OPTICAL")
     warnings: list[str] = list(state.get("warnings", []))  # type: ignore[arg-type]
 
+    # If single-scene task is routed on a multi-asset session, normalize input_class to single scene modality
+    if task_value in (RouterTask.SINGLE_VQA.value, RouterTask.CAPTIONING.value, RouterTask.GROUNDING.value):
+        if input_class_value in (InputClass.BI_TEMPORAL.value, InputClass.OPTICAL_SAR.value, "BI_TEMPORAL_OPTICAL"):
+            active_slot = state.get("active_slot") or (state.get("asset_metadata") or {}).get("active_slot")
+            assets = state.get("assets") or []
+            target_asset = assets[1] if active_slot == "T2" and len(assets) > 1 else (assets[0] if assets else None)
+            target_mod = (target_asset.get("modality") if isinstance(target_asset, dict) else None) or "OPTICAL"
+            input_class_value = InputClass.SINGLE_SAR.value if target_mod == "SAR" else InputClass.SINGLE_OPTICAL.value
+            updates["input_class"] = input_class_value
+
     try:
         task_enum = RouterTask(task_value)
     except ValueError:
@@ -247,17 +445,18 @@ def tool_selector(state: GraphState) -> dict[str, Any]:
     try:
         input_class_enum = InputClass(input_class_value)
     except ValueError:
-        input_class_enum = InputClass.SINGLE_OPTICAL
-        warnings.append(f"Unknown input_class '{input_class_value}'; defaulting to SINGLE_OPTICAL.")
+        reason = f"Unsupported input class '{input_class_value}'; refusing to select a specialist path."
+        updates["status"] = "refused"
+        updates["refusal_reason"] = reason
+        updates["warnings"] = warnings
+        _record_event(state, "REFUSED", "tool_selector", message=reason)
+        return updates
 
     db = _get_db(state)
     try:
         selector = ToolSelector(db_session=db)
         sequence = selector.validate_selection(task_enum, input_class_enum)
         updates["selected_tools"] = sequence
-        updates["plan_summary"] = build_plan(
-            input_class_enum, task_enum, list(state.get("assets", []))  # type: ignore[arg-type]
-        )
         updates["warnings"] = warnings
     except ToolSelectorError as exc:
         updates["status"] = "refused"
@@ -267,8 +466,8 @@ def tool_selector(state: GraphState) -> dict[str, Any]:
     finally:
         try:
             db.close()
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.warning("[Graph] Failed to close tool-selector DB session: %s", exc)
 
     return updates
 
@@ -278,15 +477,11 @@ def tool_selector(state: GraphState) -> dict[str, Any]:
 # Results are stored in state; tile references are passed downstream.
 # ---------------------------------------------------------------------------
 def preprocess(state: GraphState) -> dict[str, Any]:
-    _record_event(state, "PREPROCESS_STARTED", "preprocess", tool_id="preprocess",
-                  parameters={"input_class": state.get("input_class"),
-                               "asset_count": len(state.get("assets", []))})  # type: ignore[arg-type]
     updates = _visit(state, "preprocess")
 
     input_class_value = state.get("input_class", "SINGLE_OPTICAL")
     assets_raw: list[Any] = list(state.get("assets", []))  # type: ignore[arg-type]
     job_id = state.get("job_id", "unknown")
-    session_ctx: SessionContext | None = get_session(state.get("session_id", ""))
 
     try:
         input_class_enum = InputClass(input_class_value)
@@ -307,7 +502,7 @@ def preprocess(state: GraphState) -> dict[str, Any]:
             input_class=input_class_enum,
             assets=asset_dicts,
             job_id=job_id,
-            session_context=session_ctx,
+            session_context=None,
         )
         updates["preprocessing_result"] = preprocess_result
 
@@ -322,8 +517,6 @@ def preprocess(state: GraphState) -> dict[str, Any]:
         warnings: list[str] = list(state.get("warnings", []))  # type: ignore[arg-type]
         warnings.append(f"Preprocessing failed: {exc}")
         updates["warnings"] = warnings
-        updates["status"] = "failed"
-        updates["failure_reason"] = f"Preprocessing failed: {exc}"
         updates["_preprocess_image_refs"] = []  # type: ignore[typeddict-unknown-key]
         _record_event(state, "FAILED", "preprocess", message=str(exc))
 
@@ -334,7 +527,6 @@ def preprocess(state: GraphState) -> dict[str, Any]:
 # Execution helper — runs a specialist tool via run_tool with a real DB session.
 # ---------------------------------------------------------------------------
 def _execute_tool(state: GraphState, tool_id: str, params: Mapping[str, Any]) -> dict[str, Any]:
-    _record_event(state, "TOOL_STARTED", tool_id, tool_id=tool_id, parameters=dict(params))
     updates = _visit(state, tool_id)
 
     existing_results: list[ToolResult] = list(state.get("specialist_results", []))  # type: ignore[arg-type]
@@ -357,13 +549,19 @@ def _execute_tool(state: GraphState, tool_id: str, params: Mapping[str, Any]) ->
     finally:
         try:
             db.close()
-        except Exception:
-            pass
+        except Exception as exc:
+            logging.warning("[Graph] Failed to close execution DB session: %s", exc)
 
     existing_results.append(result)
     updates["specialist_results"] = existing_results
-    _record_event(state, "TOOL_COMPLETED", tool_id, tool_id=tool_id,
-                  message=result.status)
+    _record_event(
+        state,
+        "TOOL_COMPLETED",
+        tool_id,
+        tool_id=tool_id,
+        parameters={"status": result.status, "confidence": result.confidence},
+        message=result.explanation or result.status,
+    )
     return updates
 
 
@@ -382,141 +580,88 @@ def _image_refs(state: GraphState) -> list[str]:
     return fallback_refs
 
 
-def _image_refs_for_modality(state: GraphState, modality: str) -> list[str]:
-    """Return only references for one verified modality."""
-    pre = state.get("preprocessing_result")
-    if pre is not None:
-        refs = [tile.file_path for tile in pre.tile_references if tile.modality.upper() == modality]
-        if refs:
-            return refs
-    return [
-        str(asset["file_path"])
-        for asset in state.get("assets", [])  # type: ignore[union-attr]
-        if isinstance(asset, dict) and str(asset.get("modality", "")).upper() == modality
-    ]
-
-
 # ---------------------------------------------------------------------------
 # Specialist tool nodes
 # ---------------------------------------------------------------------------
 
-def sarchat_vqa(state: GraphState) -> dict[str, Any]:
-    """Specialist SARChat-InternVL2.5-2B tool node for SAR imagery understanding."""
+def sar_map(state: GraphState) -> dict[str, Any]:
+    """Sentinel-1 specialist: reBEN ResNet50 + dual-pol backscatter."""
+    refs = _raw_raster_refs(state) or _image_refs(state)
     params = {
         "question": state.get("user_query", ""),
-        "image_refs": _image_refs(state),
-        "input_refs": _image_refs(state),
-    }
-    return _execute_tool(state, "sarchat_vqa", params)
-
-
-def geochat_vqa(state: GraphState) -> dict[str, Any]:
-    params = {
-        "question": state.get("user_query", ""),
-        "image_refs": _image_refs(state),
-        "input_refs": _image_refs(state),
-    }
-    return _execute_tool(state, "geochat_vqa", params)
-
-
-def geoground_analyze(state: GraphState) -> dict[str, Any]:
-    """Run the S2-only GeoGround tool; SAR data is never passed to it."""
-    refs = _image_refs_for_modality(state, "OPTICAL") or _image_refs(state)
-    return _execute_tool(state, "geoground_analyze", {
-        "question": state.get("user_query", ""),
-        "task": state.get("detected_task", "SINGLE_VQA"),
-        "modality": "OPTICAL",
         "image_refs": refs,
         "input_refs": refs,
-    })
-
-
-def bit_analyze(state: GraphState) -> dict[str, Any]:
-    """Run BIT on the validated temporal pair and retain structured evidence."""
-    pre = state.get("preprocessing_result")
-    tile_pairs: list[dict[str, Any]] = []
-    if pre is not None and pre.tile_pairs:
-        refs = {ref.tile_id: ref for ref in pre.tile_references}
-        for pair in pre.tile_pairs:
-            ref = refs.get(pair.tile_id_1)
-            metadata = ref.model_dump(mode="json") if ref else {"bounds": pair.bounds, "crs": pair.crs}
-            tile_pairs.append({
-                "before_image": pair.file_path_1, "after_image": pair.file_path_2,
-                "tile_index": pair.pair_index, "pair_index": pair.pair_index,
-                "tile_metadata": metadata,
-            })
-    else:
-        refs = _image_refs(state)
-        if len(refs) >= 2:
-            tile_pairs = [{"before_image": refs[0], "after_image": refs[1], "tile_index": 0}]
-    updates = _execute_tool(state, "bit_analyze", {
-        "tile_pairs": tile_pairs,
-        "input_refs": [path for pair in tile_pairs for path in (pair["before_image"], pair["after_image"])],
-    })
-    results: list[ToolResult] = updates.get("specialist_results", [])
-    if results:
-        updates["change_result"] = results[-1]
-    return updates
-
-
-def temporal_semantic_specialist(state: GraphState) -> dict[str, Any]:
-    """Interpret BIT's changed-region crops with the matching modality specialist."""
-    updates = _visit(state, "temporal_semantic_specialist")
-    change = state.get("change_result")
-    payload = change.result if change and isinstance(change.result, dict) else {}
-    crops = list(payload.get("region_crops", []))
-    if not crops:
-        return updates
-    pre = state.get("preprocessing_result")
-    modality = pre.tile_references[0].modality.upper() if pre and pre.tile_references else "OPTICAL"
-    tool_id = "sarchat_vqa" if modality == "SAR" else "geoground_analyze"
-    params: dict[str, Any] = {
-        "question": state.get("user_query", ""), "image_refs": crops, "input_refs": crops,
     }
-    if tool_id == "geoground_analyze":
-        params.update({"task": RouterTask.CHANGE_VQA.value, "modality": "OPTICAL"})
-    result_updates = _execute_tool(state, tool_id, params)
-    updates.update(result_updates)
-    return updates
+    return _execute_tool(state, "sar_map", params)
 
 
-def cross_modal_specialists(state: GraphState) -> dict[str, Any]:
-    """Run independent GeoGround/S2 and SARChat/S1 branches concurrently."""
-    updates = _visit(state, "cross_modal_specialists")
-    optical_refs = _image_refs_for_modality(state, "OPTICAL")
-    sar_refs = _image_refs_for_modality(state, "SAR")
-    calls = [
-        ("geoground_analyze", {"question": state.get("user_query", ""), "task": state.get("detected_task", "OPTICAL_SAR_ANALYSIS"), "modality": "OPTICAL", "image_refs": optical_refs, "input_refs": optical_refs}),
-        ("sarchat_vqa", {"question": state.get("user_query", ""), "image_refs": sar_refs, "input_refs": sar_refs}),
-    ]
-
-    def execute(call: tuple[str, dict[str, Any]]) -> ToolResult:
-        tool_id, params = call
-        db = _get_db(state)
-        try:
-            return run_tool(tool_id, params, db=db)
-        except Exception as exc:
-            return ToolResult(tool_id=tool_id, status="error", input_refs=params["input_refs"], output_refs=[], result=None, confidence=None, latency_ms=None, warnings=[str(exc)], explanation=f"Tool execution failed: {exc}", spatial_refs=[])
-        finally:
-            try:
-                db.close()
-            except Exception:
-                pass
-
-    with ThreadPoolExecutor(max_workers=2, thread_name_prefix="satquery-specialist") as pool:
-        results = list(pool.map(execute, calls))
-    updates["specialist_results"] = list(state.get("specialist_results", [])) + results  # type: ignore[arg-type]
-    _record_event(state, "PARALLEL_SPECIALISTS_COMPLETED", "cross_modal_specialists", message=", ".join(f"{r.tool_id}:{r.status}" for r in results))
-    return updates
+def _asset_bounds(state: GraphState) -> list[float] | None:
+    meta = state.get("asset_metadata") or {}
+    b = meta.get("bounds") if isinstance(meta, dict) else None
+    if isinstance(b, (list, tuple)) and len(b) == 4:
+        return [float(x) for x in b]
+    for a in state.get("assets") or []:
+        if not isinstance(a, dict):
+            continue
+        bb = a.get("bounds_wgs84") or a.get("bounds")
+        if isinstance(bb, (list, tuple)) and len(bb) == 4:
+            return [float(x) for x in bb]
+    return None
 
 
-def grounding(state: GraphState) -> dict[str, Any]:
+def _raw_raster_refs(state: GraphState) -> list[str]:
+    """Original GeoTIFFs. RGB tiles cannot honestly run Dynamic World."""
+    out: list[str] = []
+    for a in state.get("assets") or []:
+        if isinstance(a, dict):
+            p = a.get("file_path")
+        else:
+            p = a
+        if not p:
+            continue
+        path = Path(str(p))
+        if path.suffix.lower() in {".tif", ".tiff"} and path.is_file():
+            out.append(str(path))
+
+    # If single-scene query with multiple assets, isolate active slot
+    if len(out) > 1 and not _requires_pair_evaluation(state):
+        active_slot = state.get("active_slot") or (state.get("asset_metadata") or {}).get("active_slot")
+        if active_slot == "T2":
+            return [out[1]]
+        return [out[0]]
+
+    return out
+
+
+def lulc_map(state: GraphState) -> dict[str, Any]:
+    refs = _raw_raster_refs(state) or _image_refs(state)
+    query_plan = state.get("query_plan") or {}
     params = {
-        "text": state.get("user_query", ""),
-        "image_refs": _image_refs(state),
-        "input_refs": _image_refs(state),
+        "question": state.get("user_query", ""),
+        "image_refs": refs,
+        "input_refs": refs,
+        "bounds": _asset_bounds(state),
+        "job_id": state.get("job_id"),
+        "target_class": query_plan.get("target_class"),
     }
-    return _execute_tool(state, "grounding", params)
+    return _execute_tool(state, "lulc_map", params)
+
+
+def yolo_detector(state: GraphState) -> dict[str, Any]:
+    refs = _raw_raster_refs(state) or _image_refs(state)
+    query_plan = state.get("query_plan") or {}
+    params = {
+        "image_refs": refs,
+        "modality": "OPTICAL",
+        "bounds": _asset_bounds(state),
+        "target_classes": [query_plan.get("target_class")] if query_plan.get("target_class") else None,
+        "scene_id": state.get("job_id"),
+        "asset_id": None,
+    }
+    return _execute_tool(state, "yolo_detector", params)
+
+
+
 
 
 def align(state: GraphState) -> dict[str, Any]:
@@ -547,20 +692,34 @@ def align(state: GraphState) -> dict[str, Any]:
 
 
 def bit_cd(state: GraphState) -> dict[str, Any]:
-    # Use aligned refs from alignment_result if available
+    image_refs = _raw_raster_refs(state) or _image_refs(state)
+    pre = image_refs[0] if len(image_refs) > 0 else "pre_placeholder"
+    post = image_refs[1] if len(image_refs) > 1 else "post_placeholder"
+
+    def _existing(path: object, fallback: str) -> str:
+        if isinstance(path, (list, tuple)):
+            path = path[0] if path else fallback
+        text = str(path)
+        return text if Path(text).is_file() else fallback
+
     align_result = state.get("alignment_result")
     if align_result and isinstance(align_result.result, dict):
-        pre = str(align_result.result.get("aligned_pre", "pre_placeholder"))
-        post = str(align_result.result.get("aligned_post", "post_placeholder"))
-    else:
-        pre, post = "pre_placeholder", "post_placeholder"
+        pre = _existing(align_result.result.get("aligned_pre"), str(pre))
+        post = _existing(align_result.result.get("aligned_post"), str(post))
 
-    params = {"pre_image": pre, "post_image": post,
-               "input_refs": _image_refs(state)}
+    params = {
+        "pre_image": pre,
+        "post_image": post,
+        "input_refs": image_refs,
+        "bounds": _asset_bounds(state),
+    }
     result_updates = _execute_tool(state, "bit_cd", params)
     results: list[ToolResult] = result_updates.get("specialist_results", [])
     if results:
         result_updates["change_result"] = results[-1]
+        if results[-1].status != "success":
+            result_updates["status"] = "failed"
+            result_updates["failure_reason"] = results[-1].explanation
     _record_event(state, "CHANGE_DETECTED", "bit_cd", tool_id="bit_cd")
     return result_updates
 
@@ -574,23 +733,6 @@ def vectorize(state: GraphState) -> dict[str, Any]:
     return _execute_tool(state, "vectorize", params)
 
 
-def geochat_describe(state: GraphState) -> dict[str, Any]:
-    """Invoke geochat_describe — its own separate tool interface."""
-    # Gather the most relevant output refs for description context
-    results: list[ToolResult] = list(state.get("specialist_results", []))  # type: ignore[arg-type]
-    output_refs = [r for res in results for r in res.output_refs]
-    context_parts = []
-    for res in results:
-        if res.result:
-            context_parts.append(str(res.result))
-    context = "; ".join(context_parts[:3])  # limit context length
-
-    params = {
-        "image_refs": _image_refs(state) or output_refs,
-        "context": context,
-        "input_refs": _image_refs(state),
-    }
-    return _execute_tool(state, "geochat_describe", params)
 
 
 def coregister(state: GraphState) -> dict[str, Any]:
@@ -612,21 +754,21 @@ def coregister(state: GraphState) -> dict[str, Any]:
 
 
 def fusion_s1s2(state: GraphState) -> dict[str, Any]:
-    params = {"optical_ref": "optical_placeholder", "sar_ref": "sar_placeholder",
-               "input_refs": _image_refs(state)}
+    params = {"optical_ref": None, "sar_ref": None, "input_refs": _image_refs(state)}
     result_updates = _execute_tool(state, "fusion_s1s2", params)
     results: list[ToolResult] = result_updates.get("specialist_results", [])
     if results:
         result_updates["fusion_result"] = results[-1]
+        if results[-1].status != "success":
+            result_updates["status"] = "failed"
+            result_updates["failure_reason"] = results[-1].explanation
     _record_event(state, "FUSION_COMPLETED", "fusion_s1s2", tool_id="fusion_s1s2")
     return result_updates
 
 
 def agreement(state: GraphState) -> dict[str, Any]:
     fusion_result = state.get("fusion_result")
-    fusion_id = "MOCK_FUSION_OUTPUT"
-    if fusion_result and isinstance(fusion_result.result, dict):
-        fusion_id = fusion_result.result.get("fusion_id", fusion_id)
+    fusion_id = fusion_result.result.get("fusion_id") if fusion_result and isinstance(fusion_result.result, dict) else None
     params = {"fusion_id": fusion_id, "input_refs": _image_refs(state)}
     result_updates = _execute_tool(state, "agreement", params)
     _record_event(state, "AGREEMENT_COMPLETED", "agreement")
@@ -637,24 +779,51 @@ def agreement(state: GraphState) -> dict[str, Any]:
 # Evidence fusion — consumes validated tool outputs.
 # ---------------------------------------------------------------------------
 def evidence_fusion(state: GraphState) -> dict[str, Any]:
-    _record_event(state, "EVIDENCE_FUSED", "evidence_fusion")
     updates = _visit(state, "evidence_fusion")
 
-    results: list[ToolResult] = list(state.get("specialist_results", []))  # type: ignore[arg-type]
-    # Collect spatial evidence from tool results
-    spatial_evidence = []
+    selected = set(state.get("selected_tools", []))
+    results: list[ToolResult] = [
+        result for result in state.get("specialist_results", [])  # type: ignore[arg-type]
+        if result.tool_id in selected
+    ]
+    input_class_val = str(state.get("input_class") or "")
+    assets = state.get("assets") or []
+    active_slot = state.get("active_slot") or (state.get("asset_metadata") or {}).get("active_slot")
+    active_asset = assets[1] if active_slot == "T2" and len(assets) > 1 else (assets[0] if assets else None)
+    active_modality = (active_asset.get("modality") if isinstance(active_asset, dict) else None) or ("SAR" if input_class_val == "SINGLE_SAR" else "OPTICAL")
+
+    # Filter specialist results by active modality to eliminate cross-modal contamination
+    filtered_results: list[ToolResult] = []
     for r in results:
+        if input_class_val == "SINGLE_SAR" or active_modality == "SAR":
+            if r.tool_id in ("lulc_map", "yolo_detector") and not any(isinstance(a, dict) and a.get("modality") == "OPTICAL" for a in assets):
+                continue
+        elif input_class_val == "SINGLE_OPTICAL" or active_modality == "OPTICAL":
+            if r.tool_id == "sar_map" and not any(isinstance(a, dict) and a.get("modality") == "SAR" for a in assets):
+                continue
+        filtered_results.append(r)
+
+    # Collect spatial evidence from filtered tool results
+    spatial_evidence = []
+    for r in filtered_results:
         if r.spatial_refs:
             spatial_evidence.extend(r.spatial_refs)
 
     # Run output validation (before final reporting)
-    validation = validate_output(state)
-    _record_event(state, "CONFIDENCE_COMPUTED", "evidence_fusion",
-                  message=f"confidence={validation.confidence.value}")
+    validation_state = dict(state)
+    validation_state["specialist_results"] = filtered_results
+    validation = validate_output(validation_state)
+    _record_event(
+        state,
+        "EVIDENCE_FUSED",
+        "evidence_fusion",
+        parameters={"confidence": validation.confidence.value},
+        message=f"confidence={validation.confidence.value}",
+    )
 
     # Aggregate evidence items for the report
     evidence_items = []
-    for r in results:
+    for r in filtered_results:
         if r.status == "success" and r.result is not None:
             evidence_items.append({
                 "tool_id": r.tool_id,
@@ -681,28 +850,8 @@ def evidence_fusion(state: GraphState) -> dict[str, Any]:
         for msg in validation.messages:
             if msg not in warnings:
                 warnings.append(msg)
-        updates["status"] = "failed"
-        updates["failure_reason"] = "; ".join(validation.messages)
     updates["warnings"] = warnings
 
-    return updates
-
-
-def final_qwen_reasoning(state: GraphState) -> dict[str, Any]:
-    """Use the configured Qwen model to explain validated specialist evidence."""
-    updates = _visit(state, "final_qwen_reasoning")
-    evidence = list(state.get("evidence_items", []))  # type: ignore[arg-type]
-    if not evidence:
-        updates["status"] = "failed"
-        updates["warnings"] = list(state.get("warnings", [])) + ["No validated specialist evidence was available."]  # type: ignore[arg-type]
-        return updates
-    try:
-        updates["final_answer"] = synthesize_final_answer(state.get("user_query", ""), evidence)
-        _record_event(state, "FINAL_REASONING_COMPLETED", "final_qwen_reasoning")
-    except Exception as exc:
-        updates["status"] = "failed"
-        updates["warnings"] = list(state.get("warnings", [])) + [str(exc)]  # type: ignore[arg-type]
-        _record_event(state, "FAILED", "final_qwen_reasoning", message=str(exc))
     return updates
 
 
@@ -713,61 +862,96 @@ def audit_logger(state: GraphState) -> dict[str, Any]:
 
 
 def report_generator(state: GraphState) -> dict[str, Any]:
-    _record_event(state, "REPORT_GENERATED", "report_generator")
     updates = _visit(state, "report_generator")
 
     is_refused = state.get("status") == "refused"
     is_failed = state.get("status") == "failed"
 
-    results: list[ToolResult] = list(state.get("specialist_results", []))  # type: ignore[arg-type]
+    selected_tools = set(state.get("selected_tools", []))
+    results: list[ToolResult] = [
+        result for result in state.get("specialist_results", [])  # type: ignore[arg-type]
+        if result.tool_id in selected_tools
+    ]
     confidence_obj = state.get("confidence")
 
     # Determine final answer — never fabricate from failed/refused executions
-    final_answer: str | None = state.get("final_answer")
+    final_answer: str | None = None
+    reasoning_provenance: str | None = None
     input_class_val = state.get("input_class")
     user_query = state.get("user_query", "")
 
-    if final_answer is None and not is_refused and not is_failed:
-        # Check if SAR-specific rich reporting applies
-        sarchat_res = next((r for r in results if r.tool_id == "sarchat_vqa" and r.status == "success"), None)
-        if sarchat_res and isinstance(sarchat_res.result, dict):
-            from backend.services.sar_analyzer import format_rich_sar_answer
-            res_dict = sarchat_res.result
-            raw_ans = str(res_dict.get("answer", ""))
-            scene_stats = res_dict.get("scene_statistics")
-            detections = res_dict.get("detections")
-            final_answer = format_rich_sar_answer(
-                query=user_query,
-                raw_answer=raw_ans,
-                scene_statistics=scene_stats,
-                detections=detections,
-            )
-        elif input_class_val == "SINGLE_SAR" and any(w in user_query.lower() for w in ["change", "changed", "increase", "increased", "decrease", "decreased", "growth", "over time"]):
-            final_answer = (
-                "### SAR Temporal Change Assessment\n\n"
-                "⚠️ **Temporal change cannot be calculated from a single SAR acquisition.**\n\n"
-                "To measure urbanization or land-cover change over time, a second SAR acquisition "
-                "from another date over the same geographic bounding box is required."
-            )
-        else:
-            # Use last successful specialist result with a textual output
-            for r in reversed(results):
-                if r.status == "success" and isinstance(r.result, str):
-                    final_answer = r.result
-                    break
-                if r.status == "success" and isinstance(r.result, dict):
-                    final_answer = str(r.result.get("answer") or r.result)
-                    break
+    if not is_refused and not is_failed:
+        successful_results = [result for result in results if result.status == "success" and result.result is not None]
+        if not successful_results:
+            reason = state.get("failure_reason") or "No selected specialist produced usable evidence for this request."
+            updates["status"] = "failed"
+            updates["refusal_reason"] = reason
+            updates["failure_reason"] = reason
+            updates["final_answer"] = reason
+            updates["report"] = {
+                "job_id": state.get("job_id"), "original_query": user_query,
+                "input_class": input_class_val, "detected_task": state.get("detected_task"),
+                "selected_tools": state.get("selected_tools", []), "execution_summary": _visited_nodes(state),
+                "final_answer": reason, "reasoning_provenance": "evidence_gate",
+                "evidence_summary": [], "spatial_evidence_references": [],
+                "warnings": state.get("warnings", []), "refusal_reason": reason,
+                "failure_reason": reason,
+            }
+            return updates
+        from backend.agents.final_reasoner import get_final_reasoner
+        reasoner = get_final_reasoner()
+
+        scene_stats = None
+        detections = None
+        lulc_ans = None
+        for r in successful_results:
+            if isinstance(r.result, dict):
+                if "scene_statistics" in r.result and not scene_stats:
+                    scene_stats = r.result["scene_statistics"]
+                if "detections" in r.result and not detections:
+                    detections = r.result["detections"]
+                if r.tool_id == "lulc_map" and r.status == "success":
+                    lulc_ans = r.result.get("answer")
+
+        final_answer, reasoning_provenance = reasoner.reason_sync(
+            query=user_query,
+            specialist_results=successful_results,
+            scene_statistics=scene_stats,
+            detections=detections,
+            image_refs=_raw_raster_refs(state) or _image_refs(state),
+            input_class=input_class_val,
+        )
+        recovery_note = state.get("modality_recovery_note")
+        if recovery_note and final_answer and not final_answer.startswith("⚠️"):
+            final_answer = f"⚠️ *{recovery_note}*\n\n{final_answer}"
+    elif is_refused:
+        final_answer = state.get("refusal_reason") or "Request refused due to modality or input mismatch."
+        reasoning_provenance = "modality_validation_gate"
+    elif is_failed:
+        final_answer = state.get("failure_reason") or "One or more required specialists failed; no result is available."
+        reasoning_provenance = "specialist_failure"
+
+    _record_event(
+        state,
+        "REPORT_GENERATED",
+        "report_generator",
+        parameters={"provenance": reasoning_provenance, "status": state.get("status")},
+        message=f"Report generated (provenance: {reasoning_provenance})",
+    )
 
     report: dict[str, Any] = {
         "job_id": state.get("job_id"),
         "original_query": state.get("user_query"),
         "input_class": state.get("input_class"),
         "detected_task": state.get("detected_task"),
+        "query_plan": state.get("query_plan"),
+        "target_class": (state.get("query_plan") or {}).get("target_class"),
+        "modality_recovery_note": state.get("modality_recovery_note"),
         "selected_tools": state.get("selected_tools", []),
         "execution_summary": _visited_nodes(state),
         "final_answer": final_answer,
-        "confidence": confidence_obj.level if confidence_obj else None,
+        "reasoning_provenance": reasoning_provenance,
+        "confidence": confidence_obj.level if confidence_obj else ("LOW" if is_refused else None),
         "confidence_signals": confidence_obj.signals if confidence_obj else [],
         "evidence_summary": state.get("evidence_items", []),
         "spatial_evidence_references": [
@@ -776,15 +960,13 @@ def report_generator(state: GraphState) -> dict[str, Any]:
         ],
         "warnings": state.get("warnings", []),
         "refusal_reason": state.get("refusal_reason"),
-        "failure_reason": None,
+        "failure_reason": state.get("refusal_reason") if is_refused else ("One or more tools failed." if is_failed else None),
     }
 
     if is_refused:
         updates["status"] = "refused"   # preserve refused status
-        report["failure_reason"] = state.get("refusal_reason")
     elif is_failed:
         updates["status"] = "failed"    # preserve failed status
-        report["failure_reason"] = "One or more tools failed."
     else:
         updates["status"] = "completed"
 
@@ -794,14 +976,16 @@ def report_generator(state: GraphState) -> dict[str, Any]:
 
 
 def refusal(state: GraphState) -> dict[str, Any]:
-    _record_event(state, "REFUSED", "refusal")
+    _record_event(state, "REFUSED", "refusal", message=state.get("refusal_reason"))
     updates = _visit(state, "refusal")
     warnings: list[str] = list(state.get("warnings", []))  # type: ignore[arg-type]
-    warnings.append("Request refused.")
+    refusal_reason = state.get("refusal_reason") or "Request could not be processed."
+    if refusal_reason not in warnings:
+        warnings.append(refusal_reason)
     updates["warnings"] = warnings
     updates["status"] = "refused"
-    if not state.get("refusal_reason"):
-        updates["refusal_reason"] = "Request could not be processed."
+    updates["refusal_reason"] = refusal_reason
+    updates["final_answer"] = refusal_reason
     return updates
 
 
@@ -813,6 +997,14 @@ def _after_input_validator(state: GraphState) -> str:
     if state.get("status") == "refused":
         return "refusal"
     return "metadata_parser"
+
+
+def _after_metadata_parser(state: GraphState) -> str:
+    if state.get("status") == "refused":
+        return "refusal"
+    if _requires_pair_evaluation(state):
+        return "pair_fitness_gate"
+    return "query_router"
 
 
 def _after_pair_fitness_gate(state: GraphState) -> str:
@@ -834,45 +1026,52 @@ def _after_tool_selector(state: GraphState) -> str:
 
 
 def after_preprocess(state: GraphState) -> str:
-    if state.get("status") in {"failed", "refused"}:
-        return "refusal"
+    task = state.get("detected_task", "")
     input_class = state.get("input_class", "")
-    if input_class == InputClass.SINGLE_SAR.value:
-        return "sarchat_vqa"
-    if input_class == InputClass.SINGLE_OPTICAL.value:
-        return "geoground_analyze"
-    if input_class == InputClass.BI_TEMPORAL.value:
-        return "bit_analyze"
-    if input_class == InputClass.OPTICAL_SAR.value:
-        return "cross_modal_specialists"
+    selected_tools = state.get("selected_tools", [])
+    query_plan = state.get("query_plan") or {}
+
+    # Route SAR single-image understanding through sar_map
+    if "sar_map" in selected_tools or input_class == InputClass.SINGLE_SAR.value:
+        if task in (RouterTask.SINGLE_VQA.value, RouterTask.CAPTIONING.value, RouterTask.GROUNDING.value):
+            return "sar_map"
+
+    # Route explicit object queries or yolo_detector selection
+    if "yolo_detector" in selected_tools:
+        return "yolo_detector"
+
+    if task in (RouterTask.SINGLE_VQA.value, RouterTask.CAPTIONING.value, RouterTask.GROUNDING.value):
+        return "lulc_map"
+    if "bit_cd" in selected_tools or task in (RouterTask.CHANGE_DETECTION.value, RouterTask.CHANGE_VQA.value):
+        return "bit_cd"
+    if task == RouterTask.OPTICAL_SAR_ANALYSIS.value:
+        return "coregister"
     return "refusal"
 
 
-def after_geochat_vqa(state: GraphState) -> str:
-    task = state.get("detected_task", "")
-    if task == RouterTask.GROUNDING.value:
-        return "grounding"
+def after_lulc_map(state: GraphState) -> str:
     return "evidence_fusion"
 
 
-def after_sarchat_vqa(state: GraphState) -> str:
+def after_yolo_detector(state: GraphState) -> str:
     return "evidence_fusion"
 
 
-def after_bit_analyze(state: GraphState) -> str:
-    if state.get("detected_task") == RouterTask.CHANGE_VQA.value:
-        return "temporal_semantic_specialist"
+def after_sar_map(state: GraphState) -> str:
+    return "evidence_fusion"
+
+
+def after_bit_cd(state: GraphState) -> str:
+    if state.get("status") == "failed":
+        return "evidence_fusion"
+    selected_tools = state.get("selected_tools", [])
+    if "vectorize" in selected_tools:
+        return "vectorize"
     return "evidence_fusion"
 
 
 def after_vectorize(state: GraphState) -> str:
-    task = state.get("detected_task", "")
-    if task == RouterTask.CHANGE_DETECTION.value:
-        return "evidence_fusion"
-    if task == RouterTask.CHANGE_VQA.value:
-        return "geochat_describe"
-    # Should not reach here for other tasks
-    return "refusal"
+    return "evidence_fusion"
 
 
 # ---------------------------------------------------------------------------
@@ -887,13 +1086,16 @@ for name, fn in {
     "query_router":     query_router,
     "tool_selector":    tool_selector,
     "preprocess":       preprocess,
-    "sarchat_vqa":      sarchat_vqa,
-    "geoground_analyze": geoground_analyze,
-    "bit_analyze":      bit_analyze,
-    "temporal_semantic_specialist": temporal_semantic_specialist,
-    "cross_modal_specialists": cross_modal_specialists,
+    "lulc_map":         lulc_map,
+    "yolo_detector":    yolo_detector,
+    "sar_map":          sar_map,
+    "align":            align,
+    "bit_cd":           bit_cd,
+    "vectorize":        vectorize,
+    "coregister":       coregister,
+    "fusion_s1s2":      fusion_s1s2,
+    "agreement":        agreement,
     "evidence_fusion":  evidence_fusion,
-    "final_qwen_reasoning": final_qwen_reasoning,
     "audit_logger":     audit_logger,
     "report_generator": report_generator,
     "refusal":          refusal,
@@ -906,7 +1108,10 @@ workflow.add_conditional_edges(
     "input_validator", _after_input_validator,
     {"metadata_parser": "metadata_parser", "refusal": "refusal"},
 )
-workflow.add_edge("metadata_parser", "pair_fitness_gate")
+workflow.add_conditional_edges(
+    "metadata_parser", _after_metadata_parser,
+    {"pair_fitness_gate": "pair_fitness_gate", "query_router": "query_router", "refusal": "refusal"},
+)
 workflow.add_conditional_edges(
     "pair_fitness_gate", _after_pair_fitness_gate,
     {"query_router": "query_router", "refusal": "refusal"},
@@ -924,38 +1129,38 @@ workflow.add_conditional_edges(
 workflow.add_conditional_edges(
     "preprocess", after_preprocess,
     {
-        "sarchat_vqa":  "sarchat_vqa",
-        "geoground_analyze": "geoground_analyze",
-        "bit_analyze": "bit_analyze",
-        "cross_modal_specialists": "cross_modal_specialists",
-        "refusal":      "refusal",
+        "sar_map":        "sar_map",
+        "lulc_map":       "lulc_map",
+        "yolo_detector":  "yolo_detector",
+        "bit_cd":         "bit_cd",
+        "align":          "align",
+        "coregister":     "coregister",
+        "refusal":        "refusal",
     },
 )
 
-# SARChat VQA path
+workflow.add_edge("sar_map", "evidence_fusion")
+workflow.add_edge("lulc_map", "evidence_fusion")
+workflow.add_edge("yolo_detector", "evidence_fusion")
+
+
 workflow.add_conditional_edges(
-    "sarchat_vqa", after_sarchat_vqa,
-    {"evidence_fusion": "evidence_fusion"},
+    "bit_cd", after_bit_cd,
+    {
+        "vectorize":        "vectorize",
+        "evidence_fusion":  "evidence_fusion",
+        "refusal":          "refusal",
+    },
 )
-workflow.add_edge("geoground_analyze", "evidence_fusion")
-workflow.add_edge("cross_modal_specialists", "evidence_fusion")
-workflow.add_conditional_edges(
-    "bit_analyze", after_bit_analyze,
-    {"temporal_semantic_specialist": "temporal_semantic_specialist", "evidence_fusion": "evidence_fusion"},
-)
-workflow.add_edge("temporal_semantic_specialist", "evidence_fusion")
+workflow.add_edge("align", "bit_cd")
+workflow.add_edge("vectorize", "evidence_fusion")
 
-# GeoChat VQA path
-
-# CHANGE_DETECTION / CHANGE_VQA paths
-
-# OPTICAL_SAR_ANALYSIS path: coregister → fusion_s1s2 → agreement → geochat_describe
-
-# geochat_describe always leads to evidence_fusion
+workflow.add_edge("coregister",  "fusion_s1s2")
+workflow.add_edge("fusion_s1s2", "agreement")
+workflow.add_edge("agreement",   "evidence_fusion")
 
 # Final tail – common to all successful paths
-workflow.add_edge("evidence_fusion",  "final_qwen_reasoning")
-workflow.add_edge("final_qwen_reasoning", "audit_logger")
+workflow.add_edge("evidence_fusion",  "audit_logger")
 workflow.add_edge("audit_logger",     "report_generator")
 workflow.add_edge("report_generator", END)
 
@@ -999,8 +1204,13 @@ def run_graph(session_id: str) -> GraphState:
         "specialist_results": [],
         "execution_trace": [],
     }
+    if session.metadata.get("active_slot"):
+        initial_state["active_slot"] = session.metadata["active_slot"]  # type: ignore[typeddict-unknown-key]
+    if session.metadata.get("mode"):
+        initial_state["mode"] = session.metadata["mode"]  # type: ignore[typeddict-unknown-key]
     if session.task and session.task != "UNROUTED":
         initial_state["injected_task"] = session.task  # type: ignore[typeddict-unknown-key]
+    session.traces = []
     session.status = "running"
 
     result = cast(GraphState, app.invoke(initial_state))
@@ -1013,14 +1223,12 @@ def run_graph(session_id: str) -> GraphState:
     pre = result.get("preprocessing_result")
     if pre is not None:
         session.preprocessing_result = _serialize(pre)
-    for tool_result in result.get("specialist_results") or []:
-        session.tool_results.append(_serialize(tool_result))
+    session.tool_results = [_serialize(tool_result) for tool_result in (result.get("specialist_results") or [])]
     report = result.get("report")
     if report:
         session.artifacts.append({"type": "report", "payload": report})
     refusal = result.get("refusal_reason")
-    if refusal:
-        session.errors.append(refusal)
+    session.errors = [refusal] if refusal else []
 
     persist_run(session, result)
     return result

@@ -19,12 +19,33 @@ class SatQueryBaseException(Exception):
         return self.message
 
 
+class CustomException(SatQueryBaseException):
+    """Compatibility exception for legacy utility and database error paths."""
+
+    def __init__(self, error: Any, error_detail: Any = None):
+        message = str(error)
+        if error_detail is not None:
+            exc_info = getattr(error_detail, "exc_info", lambda: (None, None, None))()
+            trace = exc_info[2]
+            if trace is not None:
+                message = (
+                    f"Error occurred in python script "
+                    f"[{trace.tb_frame.f_code.co_filename}] line [{trace.tb_lineno}] "
+                    f"error message [{error}]"
+                )
+        super().__init__(message)
+
+
 class InputClassifierError(SatQueryBaseException):
     """Raised when an error occurs during input classification."""
 
 
 class UnsupportedFormatError(SatQueryBaseException):
     """Raised when an unsupported file format or raster encoding is provided."""
+
+
+class UploadLimitError(SatQueryBaseException):
+    """Raised when upload count or byte limits are exceeded."""
 
 
 class InvalidRasterError(SatQueryBaseException):

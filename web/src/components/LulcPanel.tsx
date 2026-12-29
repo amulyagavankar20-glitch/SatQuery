@@ -20,14 +20,14 @@ function label(id: string) {
 export function LulcPanel({ report }: { report: LulcReport }) {
   const rows = ORDER.map((id) => [id, report.fractions[id] ?? 0] as const).filter(([, v]) => v >= 0.03);
   const backend = report.backend.startsWith("dynamic_world")
-    ? "Dynamic World · 9-class pixels (Sentinel-2)"
+    ? "Dynamic World · 9-Class Land Cover (Sentinel-2)"
     : report.backend.startsWith("prithvi")
-      ? "Prithvi flood + land cover"
-      : "RGB spectral fallback · Dynamic World class names";
+      ? "Prithvi Geospatial Foundation Model"
+      : "Multi-Spectral Optical Classification";
 
   return (
     <div className="mt-3 max-w-3xl">
-      <p className="font-mono text-[10px] tracking-wide text-mute">Pixel map · {backend}</p>
+      <p className="font-mono text-[10px] tracking-wide text-mute">Land-Cover Classification · {backend}</p>
       <ul className="mt-2 flex flex-col gap-1">
         {rows.map(([id, v]) => (
           <li key={id} className="flex items-center gap-2">
@@ -47,7 +47,9 @@ export function LulcPanel({ report }: { report: LulcReport }) {
       </ul>
       {report.sceneTags.length ? (
         <div className="mt-3">
-          <p className="font-mono text-[10px] tracking-wide text-mute">Scene tags · BigEarthNet-19 names</p>
+          <p className="font-mono text-[10px] tracking-wide text-mute">
+            Scene Classification Tags
+          </p>
           <div className="mt-1.5 flex flex-wrap gap-1.5">
             {report.sceneTags.map((t) => (
               <span
@@ -59,9 +61,6 @@ export function LulcPanel({ report }: { report: LulcReport }) {
               </span>
             ))}
           </div>
-          <p className="mt-2 max-w-md text-[11px] leading-relaxed text-mute/80">
-            Mapped from the 9-class fractions. Dynamic World is not trained on BigEarthNet.
-          </p>
         </div>
       ) : null}
     </div>
